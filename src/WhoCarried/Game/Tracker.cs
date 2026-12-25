@@ -172,8 +172,9 @@ internal static class Tracker
             {
                 RecordHit(who.PlayerId, who.Source, facts.HpRemoved, facts.Blocked + absorbed, target, dealer, context);
             }
-            int debuffClaimed = boosted != null ? CreditDebuffBonus(boosted, facts, who.PlayerId) : 0;
-            if (gifted != null && ReferenceEquals(gifted.Dealer, dealer)) CreditStrengthGift(gifted, boosted, debuffClaimed, facts, who.PlayerId);
+            (int debuffClaimed, decimal creditedDebuffMult) = boosted != null ? CreditDebuffBonus(boosted, facts, who.PlayerId) : (0, 1m);
+            if (gifted != null && ReferenceEquals(gifted.Dealer, dealer))
+                CreditStrengthGift(gifted, creditedDebuffMult, debuffClaimed, facts, who.PlayerId);
         }
         else if (facts.TargetPlayerId is ulong targetPlayer)
         {
@@ -507,25 +508,34 @@ internal static class Tracker
             by?.Source.Id ?? SupportGiver.Running());
     }
 
-    private static int CreditDebuffBonus(DebuffBonusTracker.PendingHit hit, DamageFacts facts, ulong? hitter)
+    private static (int Claimed, decimal Multiplier) CreditDebuffBonus(DebuffBonusTracker.PendingHit hit, DamageFacts facts, ulong? hitter)
     {
         int[] bonuses = DebuffBonus.Bonuses(hit.Amount, hit.Amplifiers.Select(a => a.Multiplier).ToList(), facts.Blocked,
             facts.HpRemoved, hit.UncappedAmount, hit.Cap);
+        int claimed = 0;
+        decimal claimedMultiplier = 1m;
         for (int i = 0; i < hit.Amplifiers.Count; i++)
         {
             DebuffBonusTracker.Amplifier amp = hit.Amplifiers[i];
             int bonus = bonuses[i];
             if (bonus <= 0) continue;
+            int ampClaimed = 0;
             foreach ((PowerModel power, ulong player, int share) in PartShares(amp, bonus))
             {
                 if (share <= 0 || player == hitter) continue;
                 SourceRef debuff = DebuffRef(power);
                 _stats.RecordDebuffBonus(player, debuff, share);
+                ampClaimed += share;
                 _log?.Write($"{Where} {NameOf(player)} +{share} bonus via {debuff.Id} ({debuff.Label}) " +
                             $"on {NameOf(hitter)}'s hit (x{amp.Multiplier}, {facts.HpRemoved} hp)");
             }
+            if (ampClaimed > 0)
+            {
+                claimed += ampClaimed;
+                claimedMultiplier *= amp.Multiplier;
+            }
         }
-        return bonuses.Sum();
+        return (claimed, claimedMultiplier);
     }
 
     private static SourceRef StrengthGiven => new(SourceKind.Power, "STRENGTH_POWER",
@@ -537,7 +547,31 @@ internal static class Tracker
     {
         Fight.Now.GiftedHits.Remove(target);
         if (!target.IsEnemy || dealer == null || amount <= 0m || !props.IsPoweredAttack() || _run == null) return;
-        if (StrengthGifts.At(dealer) is not { Count: > 0 } gifts) return;
+        ulong? hitter = FactsExtractor.PlayerIdOf(dealer);
+        var gifts = new List<AdditiveGift>();
+        foreach ((ulong giver, decimal strength) in StrengthGifts.At(dealer))
+            if (strength > 0m && giver != hitter)
+                gifts.Add(new AdditiveGift(giver, StrengthGiven, strength));
+        foreach (PowerModel power in dealer.Powers.ToList())
+        {
+            if (power.Type != PowerType.Buff || power is StrengthPower or TemporaryStrengthPower) continue;
+            decimal added;
+            try { added = GameCompat.DamageAdditive(power, target, amount, props, dealer, cardSource, cardPlay); }
+            catch (Exception) { continue; }
+            if (added <= 0m) continue;
+            SourceRef source = DebuffRef(power);
+            if (DebuffBonusTracker.BuffStacksOn(power) is var (players, total) && total > 0)
+            {
+                foreach ((ulong giver, int weight) in players)
+                    if (weight > 0 && giver != hitter)
+                        gifts.Add(new AdditiveGift(giver, source, added * weight / total));
+            }
+            else if (FactsExtractor.PlayerIdOf(power.Applier) is ulong applier && applier != hitter)
+            {
+                gifts.Add(new AdditiveGift(applier, source, added));
+            }
+        }
+        if (gifts.Count == 0) return;
         // The card's enchantment (Instinct x2) multiplies the damage before Strength is added, so it isn't Strength's.
         decimal multiplier = DebuffBonusTracker.DamageMultiplier(_run, target, dealer, props, cardSource, cardPlay);
         decimal enchant = EnchantMultiplier(cardSource, props);
@@ -551,22 +585,22 @@ internal static class Tracker
         catch (Exception) { return 1m; }
     }
 
-    private static void CreditStrengthGift(GiftedHit hit, DebuffBonusTracker.PendingHit? boosted, int debuffClaimed, DamageFacts facts,
+    private static void CreditStrengthGift(GiftedHit hit, decimal debuffs, int debuffClaimed, DamageFacts facts,
                                            ulong? hitter)
     {
-        decimal debuffs = boosted?.Amplifiers.Aggregate(1m, (p, a) => p * a.Multiplier) ?? 1m;
         decimal multiplier = debuffs > 0m ? hit.Multiplier / debuffs : hit.Multiplier;
-        decimal total = hit.Gifts.Sum(g => g.Strength);
+        decimal total = hit.Gifts.Sum(g => g.Amount);
         int bonus = StrengthGift.BonusBesideDebuffs(hit.Amount, total, multiplier, debuffs, debuffClaimed, facts.Blocked,
             facts.HpRemoved, hit.UncappedAmount, hit.Cap);
-        int[] shares = DebuffBonus.SplitIndexed(bonus, hit.Gifts.Select(g => g.Strength).ToList());
+        int[] shares = DebuffBonus.SplitIndexed(bonus, hit.Gifts.Select(g => g.Amount).ToList());
         for (int i = 0; i < hit.Gifts.Count; i++)
         {
             ulong giver = hit.Gifts[i].Giver;
             if (shares[i] <= 0 || giver == hitter) continue;
-            _stats.RecordBuffBonus(giver, StrengthGiven, shares[i]);
-            _log?.Write($"{Where} " + LogReplay.BuffBonusLine(NameOf(giver), StrengthGiven, shares[i], NameOf(hitter),
-                $"+{hit.Gifts[i].Strength:0.##} Strength, x{multiplier:0.##}, {facts.HpRemoved} hp"));
+            SourceRef source = hit.Gifts[i].Source;
+            _stats.RecordBuffBonus(giver, source, shares[i]);
+            _log?.Write($"{Where} " + LogReplay.BuffBonusLine(NameOf(giver), source, shares[i], NameOf(hitter),
+                $"+{hit.Gifts[i].Amount:0.##} {source.Label}, x{multiplier:0.##}, {facts.HpRemoved} hp"));
         }
     }
 

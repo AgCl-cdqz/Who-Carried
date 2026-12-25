@@ -73,5 +73,7 @@ internal static class StrengthGifts
     }
 }
 
-internal sealed record GiftedHit(Creature Dealer, decimal Amount, IReadOnlyList<(ulong Giver, decimal Strength)> Gifts,
+internal sealed record AdditiveGift(ulong Giver, SourceRef Source, decimal Amount);
+
+internal sealed record GiftedHit(Creature Dealer, decimal Amount, IReadOnlyList<AdditiveGift> Gifts,
                                  decimal Multiplier, decimal? UncappedAmount = null, decimal? Cap = null);
