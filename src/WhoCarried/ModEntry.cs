@@ -79,6 +79,8 @@ public static class ModEntry
             catch (Exception e) { Tracker.LogError("effect sources", e); }
             try { CardCreationSources.InstallOnce(); }
             catch (Exception e) { Tracker.LogError("card creation sources", e); }
+            try { SupportSources.InstallOnce(); }
+            catch (Exception e) { Tracker.LogError("support sources", e); }
         };
 
         RecapUi.Install();

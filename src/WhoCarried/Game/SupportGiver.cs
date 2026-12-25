@@ -8,7 +8,8 @@ internal static class SupportGiver
 {
     public static ulong? Find(IRunState? run, ulong? named = null, bool cardsCount = true)
     {
-        ulong? turnEffect = EffectSources.Running is AbstractModel effect ? FactsExtractor.Candidate(effect).OwnerId : null;
+        AbstractModel? activeEffect = SupportSources.Running ?? EffectSources.Running;
+        ulong? turnEffect = activeEffect != null ? FactsExtractor.Candidate(activeEffect).OwnerId : null;
         IReadOnlyCollection<ulong>? midEffect = MidEffect(run);
         ulong? actionOwner = null;
         // Only asked on a game without the card-effect check; a missing member there shouldn't lose the gift.
@@ -17,14 +18,32 @@ internal static class SupportGiver
             try { actionOwner = GameCompat.RunningActionOwner(); }
             catch (Exception) { }
         }
+        else if (midEffect.Count > 1 && cardsCount)
+        {
+            actionOwner = VerifiedActionOwner();
+            if (actionOwner != null) midEffect = null;
+        }
         return SupportCredit.Giver(named, turnEffect, midEffect, actionOwner, cardsCount);
     }
 
     public static string Running()
     {
-        if (EffectSources.Running is AbstractModel effect) return effect.Id.Entry;
+        if ((SupportSources.Running ?? EffectSources.Running) is AbstractModel effect) return effect.Id.Entry;
         try { return GameCompat.RunningActionSource() ?? "?"; }
         catch (Exception) { return "?"; }
+    }
+
+    private static ulong? VerifiedActionOwner()
+    {
+        try
+        {
+            if (SelfFire.Caller() is not AbstractModel caller) return null;
+            string? actionSource = GameCompat.RunningActionSource();
+            return actionSource != null && string.Equals(actionSource, caller.Id.Entry, StringComparison.Ordinal)
+                ? GameCompat.RunningActionOwner()
+                : null;
+        }
+        catch (Exception) { return null; }
     }
 
     private static IReadOnlyCollection<ulong>? MidEffect(IRunState? run)

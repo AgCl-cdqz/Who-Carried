@@ -79,6 +79,7 @@ internal static class Tracker
     public static void OnRunStarted(IRunState run)
     {
         CardCreationSources.NewFight();
+        SupportSources.NewFight();
         PotionUse.NewFight();
         _run = run;
         string key = GameReader.RunKey(run);
@@ -131,6 +132,7 @@ internal static class Tracker
         Fight.Reset();
         EffectSources.NewFight();
         CardCreationSources.NewFight();
+        SupportSources.NewFight();
         PotionUse.NewFight();
         string label = GameReader.EncounterLabel(combat);
         string room = GameReader.RoomType(run);
@@ -841,6 +843,7 @@ internal static class Tracker
     public static void OnCombatEnd(IRunState run)
     {
         CardCreationSources.NewFight();
+        SupportSources.NewFight();
         PotionUse.NewFight();
         CommitFightLows();
         Fight.Reset();
@@ -853,6 +856,7 @@ internal static class Tracker
     public static void OnRunEnded(bool isVictory, SerializableRun? saved)
     {
         CardCreationSources.NewFight();
+        SupportSources.NewFight();
         PotionUse.NewFight();
         // The Heart of the Spire mod ends a won run a second time as a defeat; the game's own history keeps the win.
         if (_stats.Finished && _stats.Victory == true && !isVictory)
