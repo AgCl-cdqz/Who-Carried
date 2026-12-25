@@ -143,7 +143,8 @@ internal static class Tracker
                                 CardModel? cardSource)
     {
         AbstractModel? effect = EffectSources.DamageSource;
-        DamageFacts facts = FactsExtractor.Extract(context, dealer, result, target, cardSource, effect);
+        AbstractModel? directCaller = SelfFire.Take(target);
+        DamageFacts facts = FactsExtractor.Extract(context, dealer, result, target, cardSource, effect, directCaller);
         DebuffBonusTracker.PendingHit? boosted = DebuffBonusTracker.Take(target);
         Fight.Now.GiftedHits.Remove(target, out GiftedHit? gifted);
         (int absorbed, IReadOnlyList<string> layers) = AbsorbLayers.Take(target);
@@ -162,7 +163,7 @@ internal static class Tracker
             AttributionResult who = Attribution.Resolve(facts);
             if (effect != null && facts.Effect != null && facts.Card == null && facts.StackTop == null)
                 _log?.Write($"{Where} effect source {EffectSources.InstanceId(effect)}{PowerSides(effect)} -> {NameOf(who.PlayerId)}");
-            if (PoisonShares(facts, dealer, target, effect) is { } shares)
+            if (PoisonShares(facts, dealer, target, effect, directCaller) is { } shares)
             {
                 foreach ((ulong player, int hp) in shares) RecordHit(player, who.Source, hp, 0, target, dealer, context);
                 if (absorbed > 0) _stats.RecordDamage(who.PlayerId, who.Source, 0, absorbed);
@@ -198,11 +199,11 @@ internal static class Tracker
     }
 
     private static IReadOnlyDictionary<ulong, int>? PoisonShares(DamageFacts facts, Creature? dealer, Creature target,
-                                                                 AbstractModel? effect)
+                                                                 AbstractModel? effect, AbstractModel? directCaller)
     {
         try
         {
-            return facts.HpRemoved > 0 && FactsExtractor.PoisonTick(facts, dealer, target, effect) is PoisonPower poison
+            return facts.HpRemoved > 0 && FactsExtractor.PoisonTick(facts, dealer, target, effect, directCaller) is PoisonPower poison
                 ? DebuffBonusTracker.SplitPile(poison, facts.HpRemoved)
                 : null;
         }

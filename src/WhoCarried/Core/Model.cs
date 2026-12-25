@@ -22,6 +22,7 @@ public sealed record DamageFacts(
     SourceCandidate? StackTop,
     SourceCandidate? Fallback,
     SourceCandidate? Effect = null,
-    bool TargetHpInfinite = false);
+    bool TargetHpInfinite = false,
+    SourceCandidate? DirectCaller = null);
 
 public sealed record PlayerInfo(ulong NetId, string Name, string Character, string ColorHex, string CharacterId = "");

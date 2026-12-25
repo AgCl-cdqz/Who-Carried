@@ -30,7 +30,7 @@ internal sealed class Fight
 
     public AbsorbLedger Absorbed { get; } = new();
 
-    public Dictionary<ulong, (AbstractModel Source, ulong At)> SelfFired { get; } = new();
+    public Dictionary<Creature, AbstractModel> DirectCallers { get; } = new(ReferenceEqualityComparer.Instance);
 
     public HashSet<Creature> DoomKilled { get; } = new(ReferenceEqualityComparer.Instance);
 

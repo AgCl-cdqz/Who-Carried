@@ -11,7 +11,8 @@ namespace WhoCarried.Game;
 internal static class FactsExtractor
 {
     public static DamageFacts Extract(PlayerChoiceContext? context, Creature? dealer, DamageResult result,
-                                      Creature target, CardModel? cardSource, AbstractModel? effect = null) =>
+                                      Creature target, CardModel? cardSource, AbstractModel? effect = null,
+                                      AbstractModel? directCaller = null) =>
         new(
             HpRemoved: result.UnblockedDamage,
             Blocked: result.BlockedDamage,
@@ -21,9 +22,10 @@ internal static class FactsExtractor
             Pet: dealer is { IsPet: true } ? new SourceCandidate(PetSource(dealer), dealer.PetOwner?.NetId) : null,
             Card: cardSource != null ? Candidate(cardSource) : null,
             StackTop: StackTop(context),
-            Fallback: dealer == null ? PoisonFallback(target) : dealer.Player != null ? SelfFire.Recent(dealer.Player.NetId) : null,
+            Fallback: dealer == null ? PoisonFallback(target) : null,
             Effect: dealer == null && effect != null ? Safe(() => Candidate(effect)) : null,
-            TargetHpInfinite: HpInfinite(target));
+            TargetHpInfinite: HpInfinite(target),
+            DirectCaller: directCaller != null ? Safe(() => Candidate(directCaller)) : null);
 
     public static ulong? PlayerIdOf(Creature? creature) => creature?.Player?.NetId ?? creature?.PetOwner?.NetId;
 
@@ -84,10 +86,15 @@ internal static class FactsExtractor
         return poison == null ? null : Candidate(poison);
     }
 
-    public static PoisonPower? PoisonTick(DamageFacts facts, Creature? dealer, Creature target, AbstractModel? effect)
+    public static PoisonPower? PoisonTick(DamageFacts facts, Creature? dealer, Creature target, AbstractModel? effect,
+                                          AbstractModel? directCaller = null)
     {
         PoisonPower? poison = target.GetPower<PoisonPower>();
-        bool? effectIsPoison = effect == null ? null : ReferenceEquals(effect, poison);
+        bool? effectIsPoison = effect != null
+            ? ReferenceEquals(effect, poison)
+            : directCaller != null
+                ? directCaller is PoisonPower
+                : null;
         return poison != null && Attribution.IsPileTick(facts, dealer != null, effectIsPoison) ? poison : null;
     }
 

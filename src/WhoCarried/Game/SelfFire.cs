@@ -13,23 +13,20 @@ namespace WhoCarried.Game;
 
 internal static class SelfFire
 {
-    private const ulong WindowMs = 3000;
+    private static Dictionary<Creature, AbstractModel> Direct => Fight.Now.DirectCallers;
 
-    private static Dictionary<ulong, (AbstractModel Source, ulong At)> Last => Fight.Now.SelfFired;
+    public static AbstractModel? Take(Creature target) => Direct.Remove(target, out AbstractModel? source) ? source : null;
 
-    public static SourceCandidate? Recent(ulong? player)
+    public static void OnDamageCommand(IEnumerable<Creature> targets, bool hasCard)
     {
-        if (player is not ulong id || !Last.TryGetValue(id, out (AbstractModel Source, ulong At) last)) return null;
-        if (Time.GetTicksMsec() - last.At > WindowMs) return null;
-        try { return FactsExtractor.Candidate(last.Source); }
-        catch (Exception) { return null; }
-    }
-
-    public static void OnDamageCommand(PlayerChoiceContext? context, Creature? dealer, bool hasCard)
-    {
-        if (hasCard || dealer?.Player is not { } player) return;
-        if (FactsExtractor.StackTop(context) != null) return;
-        if (Caller() is AbstractModel source) Last[player.NetId] = (source, Time.GetTicksMsec());
+        AbstractModel? source = hasCard ? null : Caller();
+        if (source is MonsterModel or CardModel) source = null;
+        foreach (Creature target in targets)
+        {
+            if (target == null) continue;
+            if (source != null) Direct[target] = source;
+            else Direct.Remove(target);
+        }
     }
 
     internal static AbstractModel? Caller()
@@ -116,19 +113,27 @@ internal static class DamageCommandPatch
         try
         {
             ParameterInfo[] parameters = __originalMethod.GetParameters();
-            PlayerChoiceContext? context = null;
-            Creature? dealer = null;
+            var targets = new List<Creature>();
             bool hasCard = false;
             for (int i = 0; i < parameters.Length && i < __args.Length; i++)
             {
                 switch (parameters[i].Name)
                 {
-                    case "choiceContext": context = __args[i] as PlayerChoiceContext; break;
-                    case "dealer": dealer = __args[i] as Creature; break;
-                    case "cardSource": hasCard = __args[i] != null; break;
+                    case "target":
+                        if (__args[i] is Creature one) targets.Add(one);
+                        break;
+                    case "targets":
+                        if (__args[i] is IEnumerable<Creature> many) targets.AddRange(many);
+                        break;
+                    case "targetData":
+                        if (__args[i] is IEnumerable<DamageTargetData> data) targets.AddRange(data.Select(d => d.target));
+                        break;
+                    case "cardSource":
+                        hasCard = __args[i] != null;
+                        break;
                 }
             }
-            SelfFire.OnDamageCommand(context, dealer, hasCard);
+            if (targets.Count > 0) SelfFire.OnDamageCommand(targets, hasCard);
         }
         catch (Exception e)
         {

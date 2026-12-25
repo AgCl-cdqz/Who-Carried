@@ -10,15 +10,16 @@ public static class Attribution
     {
         if (facts.Pet != null)
         {
-            SourceCandidate? trigger = facts.Card ?? facts.StackTop;
+            SourceCandidate? trigger = facts.Card ?? facts.DirectCaller ?? facts.StackTop;
             SourceRef pet = facts.Pet.Source;
             SourceRef source = trigger == null || trigger.Source.Kind is SourceKind.Pet or SourceKind.Monster || trigger.Source.Id == pet.Id
                 ? pet
                 : PetVia(pet, trigger.Source);
             return new AttributionResult(facts.DealerPlayerId ?? facts.Pet.OwnerId, source);
         }
-        SourceCandidate? chosen = facts.Card ?? facts.StackTop ?? facts.Effect ?? facts.Fallback;
-        return new AttributionResult(facts.DealerPlayerId ?? chosen?.OwnerId, chosen?.Source ?? SourceRef.Unknown);
+        SourceCandidate? chosen = facts.Card ?? facts.DirectCaller ?? facts.StackTop ?? facts.Effect ?? facts.Fallback;
+        ulong? owner = facts.DealerPlayerId ?? chosen?.OwnerId ?? (chosen == facts.DirectCaller ? facts.StackTop?.OwnerId ?? facts.Effect?.OwnerId : null);
+        return new AttributionResult(owner, chosen?.Source ?? SourceRef.Unknown);
     }
 
     public static bool Counts(DamageFacts facts) => !(facts.TargetIsEnemy && facts.TargetHpInfinite);
