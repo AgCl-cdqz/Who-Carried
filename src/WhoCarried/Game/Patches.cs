@@ -46,10 +46,11 @@ internal static class BeforeDamageReceivedPatch
 internal static class ModifyDamagePatch
 {
     private static void Postfix(Creature? target, Creature? dealer, decimal damage, ValueProp props,
-                                ModifyDamageHookType modifyDamageHookType, CardPreviewMode previewMode, decimal __result)
+                                CardPlay? cardPlay, ModifyDamageHookType modifyDamageHookType, CardPreviewMode previewMode,
+                                decimal __result)
     {
         if (target == null || modifyDamageHookType != ModifyDamageHookType.All || previewMode != CardPreviewMode.None) return;
-        try { DebuffBonusTracker.OnDamageCalculated(target, dealer, damage, props, __result); }
+        try { DebuffBonusTracker.OnDamageCalculated(target, dealer, damage, props, __result, cardPlay); }
         catch (Exception e) { Tracker.LogError("ModifyDamage", e); }
     }
 }

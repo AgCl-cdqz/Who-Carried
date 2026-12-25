@@ -11,7 +11,8 @@ public static class DebuffBonus
     public static int Bonus(decimal modifiedAmount, decimal multiplier, int blocked, int hpRemoved) =>
         Bonuses(modifiedAmount, new[] { multiplier }, blocked, hpRemoved)[0];
 
-    public static int[] Bonuses(decimal modifiedAmount, IReadOnlyList<decimal> multipliers, int blocked, int hpRemoved)
+    public static int[] Bonuses(decimal modifiedAmount, IReadOnlyList<decimal> multipliers, int blocked, int hpRemoved,
+                                decimal? uncappedAmount = null, decimal? cap = null)
     {
         var none = new int[multipliers.Count];
         if (modifiedAmount <= 0m || hpRemoved <= 0) return none;
@@ -19,7 +20,8 @@ public static class DebuffBonus
         foreach (decimal m in multipliers)
             if (m > 1m) product *= m;
         if (product <= 1m) return none;
-        decimal without = modifiedAmount / product;
+        decimal without = (uncappedAmount ?? modifiedAmount) / product;
+        if (cap is decimal limit) without = Math.Min(without, limit);
         int hpWithout = Math.Min((int)Math.Max(without - blocked, 0m), hpRemoved);
         int extra = Math.Max(0, hpRemoved - hpWithout);
         return SplitIndexed(extra, multipliers.Select(m => m > 1m ? (decimal)Math.Log((double)m) : 0m).ToList());

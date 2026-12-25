@@ -22,7 +22,10 @@ namespace WhoCarried.Game;
 internal static class GameCompat
 {
     private delegate decimal DamageMultiplierFn(AbstractModel model, Creature? target, decimal amount, ValueProp props,
-                                                Creature? dealer, CardModel? cardSource);
+                                                Creature? dealer, CardModel? cardSource, CardPlay? cardPlay);
+
+    private delegate decimal DamageAdditiveFn(AbstractModel model, Creature? target, decimal amount, ValueProp props,
+                                              Creature? dealer, CardModel? cardSource, CardPlay? cardPlay);
 
     private delegate decimal ModifyDamageFn(IRunState runState, ICombatState? combatState, Creature? target, Creature? dealer,
                                             decimal damage, ValueProp props, CardModel? cardSource, ModifyDamageHookType type,
@@ -34,7 +37,8 @@ internal static class GameCompat
                                                     out IEnumerable<AbstractModel> modifiers);
 
     private static readonly Lazy<DamageMultiplierFn> DamageMultiplierImpl = new(FindDamageMultiplier);
-    private static readonly Lazy<ModifyDamageFn> ModifyDamageImpl = new(FindModifyDamage);
+    private static readonly Lazy<DamageAdditiveFn> DamageAdditiveImpl = new(FindDamageAdditive);
+    private static readonly Lazy<ModifyDamageWithPlayFn> ModifyDamageImpl = new(FindModifyDamage);
     private static readonly Lazy<Func<NControllerManager, bool>?> ControllerModeImpl = new(FindControllerMode);
     private static readonly Lazy<Func<NInputManager, StringName, Key>?> HotkeyImpl = new(FindHotkey);
     private static readonly Lazy<Func<Player, bool>?> ExecutingImpl = new(FindExecuting);
@@ -44,13 +48,17 @@ internal static class GameCompat
     private static readonly Dictionary<string, string> Forms = new();
 
     public static decimal DamageMultiplicative(AbstractModel model, Creature? target, decimal amount, ValueProp props,
-                                               Creature? dealer, CardModel? cardSource) =>
-        DamageMultiplierImpl.Value(model, target, amount, props, dealer, cardSource);
+                                               Creature? dealer, CardModel? cardSource, CardPlay? cardPlay = null) =>
+        DamageMultiplierImpl.Value(model, target, amount, props, dealer, cardSource, cardPlay);
+
+    public static decimal DamageAdditive(AbstractModel model, Creature? target, decimal amount, ValueProp props,
+                                         Creature? dealer, CardModel? cardSource, CardPlay? cardPlay = null) =>
+        DamageAdditiveImpl.Value(model, target, amount, props, dealer, cardSource, cardPlay);
 
     public static decimal ModifyDamage(IRunState runState, ICombatState? combatState, Creature? target, Creature? dealer,
                                        decimal damage, ValueProp props, CardModel? cardSource, ModifyDamageHookType type,
-                                       CardPreviewMode previewMode) =>
-        ModifyDamageImpl.Value(runState, combatState, target, dealer, damage, props, cardSource, type, previewMode, out _);
+                                       CardPreviewMode previewMode, CardPlay? cardPlay = null) =>
+        ModifyDamageImpl.Value(runState, combatState, target, dealer, damage, props, cardSource, cardPlay, type, previewMode, out _);
 
     private static readonly Dictionary<Type, Func<object, object?>?> RunReaders = new();
 
@@ -154,17 +162,32 @@ internal static class GameCompat
         if (typeof(AbstractModel).GetMethod(name, old) is MethodInfo five)
         {
             Forms["damage multiplier"] = "without CardPlay";
-            return (DamageMultiplierFn)Delegate.CreateDelegate(typeof(DamageMultiplierFn), five);
+            var withoutPlay = (Func<AbstractModel, Creature?, decimal, ValueProp, Creature?, CardModel?, decimal>)
+                Delegate.CreateDelegate(typeof(Func<AbstractModel, Creature?, decimal, ValueProp, Creature?, CardModel?, decimal>), five);
+            return (model, target, amount, props, dealer, card, _) => withoutPlay(model, target, amount, props, dealer, card);
         }
         MethodInfo six = typeof(AbstractModel).GetMethod(name, old.Append(typeof(CardPlay)).ToArray())
                          ?? throw new MissingMethodException(nameof(AbstractModel), name);
         Forms["damage multiplier"] = "with CardPlay";
-        var withPlay = (Func<AbstractModel, Creature?, decimal, ValueProp, Creature?, CardModel?, CardPlay?, decimal>)
-            Delegate.CreateDelegate(typeof(Func<AbstractModel, Creature?, decimal, ValueProp, Creature?, CardModel?, CardPlay?, decimal>), six);
-        return (model, target, amount, props, dealer, card) => withPlay(model, target, amount, props, dealer, card, null);
+        return (DamageMultiplierFn)Delegate.CreateDelegate(typeof(DamageMultiplierFn), six);
     }
 
-    private static ModifyDamageFn FindModifyDamage()
+    private static DamageAdditiveFn FindDamageAdditive()
+    {
+        const string name = nameof(AbstractModel.ModifyDamageAdditive);
+        Type[] old = { typeof(Creature), typeof(decimal), typeof(ValueProp), typeof(Creature), typeof(CardModel) };
+        if (typeof(AbstractModel).GetMethod(name, old) is MethodInfo five)
+        {
+            var withoutPlay = (Func<AbstractModel, Creature?, decimal, ValueProp, Creature?, CardModel?, decimal>)
+                Delegate.CreateDelegate(typeof(Func<AbstractModel, Creature?, decimal, ValueProp, Creature?, CardModel?, decimal>), five);
+            return (model, target, amount, props, dealer, card, _) => withoutPlay(model, target, amount, props, dealer, card);
+        }
+        MethodInfo six = typeof(AbstractModel).GetMethod(name, old.Append(typeof(CardPlay)).ToArray())
+                         ?? throw new MissingMethodException(nameof(AbstractModel), name);
+        return (DamageAdditiveFn)Delegate.CreateDelegate(typeof(DamageAdditiveFn), six);
+    }
+
+    private static ModifyDamageWithPlayFn FindModifyDamage()
     {
         const string name = nameof(Hook.ModifyDamage);
         Type modifiers = typeof(IEnumerable<AbstractModel>).MakeByRefType();
@@ -173,15 +196,15 @@ internal static class GameCompat
         if (typeof(Hook).GetMethod(name, head.Concat(tail).ToArray()) is MethodInfo old)
         {
             Forms["damage calc"] = "without CardPlay";
-            return (ModifyDamageFn)Delegate.CreateDelegate(typeof(ModifyDamageFn), old);
+            var withoutPlay = (ModifyDamageFn)Delegate.CreateDelegate(typeof(ModifyDamageFn), old);
+            return (IRunState r, ICombatState? cs, Creature? t, Creature? d, decimal dmg, ValueProp p, CardModel? c,
+                    CardPlay? _, ModifyDamageHookType h, CardPreviewMode m, out IEnumerable<AbstractModel> mods) =>
+                withoutPlay(r, cs, t, d, dmg, p, c, h, m, out mods);
         }
         MethodInfo current = typeof(Hook).GetMethod(name, head.Append(typeof(CardPlay)).Concat(tail).ToArray())
                              ?? throw new MissingMethodException(nameof(Hook), name);
         Forms["damage calc"] = "with CardPlay";
-        var withPlay = (ModifyDamageWithPlayFn)Delegate.CreateDelegate(typeof(ModifyDamageWithPlayFn), current);
-        return (ModifyDamageFn)((IRunState r, ICombatState? cs, Creature? t, Creature? d, decimal dmg, ValueProp p, CardModel? c,
-                                 ModifyDamageHookType h, CardPreviewMode m, out IEnumerable<AbstractModel> mods) =>
-            withPlay(r, cs, t, d, dmg, p, c, null, h, m, out mods));
+        return (ModifyDamageWithPlayFn)Delegate.CreateDelegate(typeof(ModifyDamageWithPlayFn), current);
     }
 
     private static Func<NControllerManager, bool>? FindControllerMode()

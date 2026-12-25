@@ -226,10 +226,18 @@ internal static class Tracker
 
     public static void OnBeforeDamage(Creature target, decimal amount, ValueProp props, Creature? dealer, CardModel? cardSource)
     {
-        DebuffBonusTracker.BeforeDamage(target, amount, props, dealer, cardSource);
-        NoteGiftedHit(target, amount, props, dealer, cardSource);
+        DebuffBonusTracker.Calc? calc = DebuffBonusTracker.TakeCalc(target, dealer, amount, props);
+        decimal? baseDamage = calc?.Damage;
+        MegaCrit.Sts2.Core.Entities.Cards.CardPlay? cardPlay = calc?.CardPlay;
+        decimal? cap = _run != null && amount > 0m
+            ? DebuffBonusTracker.DamageCap(_run, target, dealer, amount, props, cardSource, cardPlay)
+            : null;
+        decimal? uncapped = cap != null && _run != null && baseDamage is decimal start
+            ? DebuffBonusTracker.UncappedDamage(_run, target, dealer, start, props, cardSource, cardPlay)
+            : null;
+        DebuffBonusTracker.BeforeDamage(target, amount, props, dealer, cardSource, cardPlay, uncapped, cap);
+        NoteGiftedHit(target, amount, props, dealer, cardSource, cardPlay, uncapped, cap);
         AbsorbLayers.Starting(target);
-        decimal? baseDamage = DebuffBonusTracker.TakeBaseDamage(target, dealer, amount, props);
         if (dealer == null) return;
 
         if (target.IsEnemy && FactsExtractor.PlayerIdOf(dealer) is ulong attacker)
@@ -249,11 +257,13 @@ internal static class Tracker
         int block = blocker.Block;
         int hp = target.CurrentHp;
 
-        CreditKeptOff(target, blocker, amount, baseDamage, props, dealer, cardSource, victim, block, hp);
+        CreditKeptOff(target, blocker, amount, baseDamage, props, dealer, cardSource, victim, block, hp, cap);
 
         foreach (DebuffBonusTracker.Amplifier vulnerable in DebuffBonusTracker.DamageMultipliers(target, target, amount, props, dealer, cardSource, m => m > 1m))
         {
-            int extra = DebuffBonus.HpDifference(amount, amount / vulnerable.Multiplier, block, hp);
+            decimal less = (uncapped ?? amount) / vulnerable.Multiplier;
+            if (cap is decimal limit) less = Math.Min(less, limit);
+            int extra = DebuffBonus.HpDifference(amount, less, block, hp);
             _stats.RecordDebuffCost(victim, DebuffRef(vulnerable.Power), RunStats.CostTaken, extra);
         }
         Touch();
@@ -262,7 +272,7 @@ internal static class Tracker
     private static string BlockNote(int block, int whatIf) => whatIf < block ? $"{block}, {whatIf} left at full size" : $"{block}";
 
     private static void CreditKeptOff(Creature target, Creature blocker, decimal amount, decimal? baseDamage, ValueProp props,
-                                      Creature dealer, CardModel? cardSource, ulong victim, int block, int hp)
+                                      Creature dealer, CardModel? cardSource, ulong victim, int block, int hp, decimal? cap = null)
     {
         IReadOnlyList<DebuffBonusTracker.Amplifier> reducers = DebuffBonusTracker.Reducers(dealer, target, amount, props, cardSource);
         List<(ulong Player, SourceRef Debuff, decimal Strength)> parts =
@@ -274,7 +284,7 @@ internal static class Tracker
         decimal multiplier = removed > 0m ? DebuffBonusTracker.DamageMultiplier(_run!, target, dealer, props, cardSource) : 1m;
 
         decimal?[] sizes = HitSizes.FromFigures(amount, reducers.Select(r => r.Multiplier).ToList(), removed, multiplier,
-            protectors.Select(p => p.Multiplier).ToList());
+            protectors.Select(p => p.Multiplier).ToList(), cap);
         for (int m = 0; m < sizes.Length; m++)
         {
             // Arithmetic can't undo a hit taken to 0 or a ×0 buff: the game works it out again from where it started.
@@ -499,7 +509,8 @@ internal static class Tracker
 
     private static int CreditDebuffBonus(DebuffBonusTracker.PendingHit hit, DamageFacts facts, ulong? hitter)
     {
-        int[] bonuses = DebuffBonus.Bonuses(hit.Amount, hit.Amplifiers.Select(a => a.Multiplier).ToList(), facts.Blocked, facts.HpRemoved);
+        int[] bonuses = DebuffBonus.Bonuses(hit.Amount, hit.Amplifiers.Select(a => a.Multiplier).ToList(), facts.Blocked,
+            facts.HpRemoved, hit.UncappedAmount, hit.Cap);
         for (int i = 0; i < hit.Amplifiers.Count; i++)
         {
             DebuffBonusTracker.Amplifier amp = hit.Amplifiers[i];
@@ -520,16 +531,18 @@ internal static class Tracker
     private static SourceRef StrengthGiven => new(SourceKind.Power, "STRENGTH_POWER",
         GameText.Native("powers", "STRENGTH_POWER.title", "Strength"));
 
-    private static void NoteGiftedHit(Creature target, decimal amount, ValueProp props, Creature? dealer, CardModel? cardSource)
+    private static void NoteGiftedHit(Creature target, decimal amount, ValueProp props, Creature? dealer, CardModel? cardSource,
+                                      MegaCrit.Sts2.Core.Entities.Cards.CardPlay? cardPlay = null, decimal? uncappedAmount = null,
+                                      decimal? cap = null)
     {
         Fight.Now.GiftedHits.Remove(target);
         if (!target.IsEnemy || dealer == null || amount <= 0m || !props.IsPoweredAttack() || _run == null) return;
         if (StrengthGifts.At(dealer) is not { Count: > 0 } gifts) return;
         // The card's enchantment (Instinct x2) multiplies the damage before Strength is added, so it isn't Strength's.
-        decimal multiplier = DebuffBonusTracker.DamageMultiplier(_run, target, dealer, props, cardSource);
+        decimal multiplier = DebuffBonusTracker.DamageMultiplier(_run, target, dealer, props, cardSource, cardPlay);
         decimal enchant = EnchantMultiplier(cardSource, props);
         if (enchant > 0m) multiplier /= enchant;
-        Fight.Now.GiftedHits[target] = new GiftedHit(dealer, amount, gifts, multiplier);
+        Fight.Now.GiftedHits[target] = new GiftedHit(dealer, amount, gifts, multiplier, uncappedAmount, cap);
     }
 
     private static decimal EnchantMultiplier(CardModel? card, ValueProp props)
@@ -544,7 +557,8 @@ internal static class Tracker
         decimal debuffs = boosted?.Amplifiers.Aggregate(1m, (p, a) => p * a.Multiplier) ?? 1m;
         decimal multiplier = debuffs > 0m ? hit.Multiplier / debuffs : hit.Multiplier;
         decimal total = hit.Gifts.Sum(g => g.Strength);
-        int bonus = StrengthGift.BonusBesideDebuffs(hit.Amount, total, multiplier, debuffs, debuffClaimed, facts.Blocked, facts.HpRemoved);
+        int bonus = StrengthGift.BonusBesideDebuffs(hit.Amount, total, multiplier, debuffs, debuffClaimed, facts.Blocked,
+            facts.HpRemoved, hit.UncappedAmount, hit.Cap);
         int[] shares = DebuffBonus.SplitIndexed(bonus, hit.Gifts.Select(g => g.Strength).ToList());
         for (int i = 0; i < hit.Gifts.Count; i++)
         {

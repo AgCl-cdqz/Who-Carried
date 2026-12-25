@@ -3,7 +3,7 @@ namespace WhoCarried.Core;
 public static class HitSizes
 {
     public static decimal?[] FromFigures(decimal amount, IReadOnlyList<decimal> reductions, decimal removed,
-        decimal multiplier, IReadOnlyList<decimal> protections)
+        decimal multiplier, IReadOnlyList<decimal> protections, decimal? cap = null)
     {
         decimal weak = Product(reductions.Where(r => r > 0m && r < 1m));
         decimal protection = Product(protections.Where(p => p >= 0m && p < 1m));
@@ -15,7 +15,11 @@ public static class HitSizes
             decimal w = kinds.HasFlag(KeptKinds.Weak) ? weak : 1m;
             decimal p = kinds.HasFlag(KeptKinds.Protection) ? protection : 1m;
             if (w == 0m || p == 0m) sizes[m] = null;
-            else if (amount > 0m) sizes[m] = (amount + (s ? removed * multiplier : 0m)) / (w * p);
+            else if (amount > 0m)
+            {
+                decimal size = (amount + (s ? removed * multiplier : 0m)) / (w * p);
+                sizes[m] = m > 0 && cap is decimal limit ? Math.Min(size, limit) : size;
+            }
             else sizes[m] = s && removed > 0m ? null : 0m;
         }
         return sizes;
