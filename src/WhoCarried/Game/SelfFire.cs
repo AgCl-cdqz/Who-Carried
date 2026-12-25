@@ -29,13 +29,13 @@ internal static class SelfFire
         }
     }
 
-    internal static AbstractModel? Caller()
+    internal static AbstractModel? Caller(Type? skip = null)
     {
         foreach (StackFrame frame in new StackTrace(2, false).GetFrames())
         {
             Type? type = frame.GetMethod()?.DeclaringType;
             while (type != null && type.IsDefined(typeof(CompilerGeneratedAttribute), false)) type = type.DeclaringType;
-            if (type == null || type.IsAbstract || !typeof(AbstractModel).IsAssignableFrom(type)) continue;
+            if (type == null || type.IsAbstract || type == skip || !typeof(AbstractModel).IsAssignableFrom(type)) continue;
             if (Models.Of(type) is AbstractModel model) return model;
         }
         return null;

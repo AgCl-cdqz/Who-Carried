@@ -166,6 +166,24 @@ internal static class DoomKillPatch
     }
 }
 
+[HarmonyPatch(typeof(PoisonPower), nameof(PoisonPower.Trigger))]
+internal static class PoisonTriggerPatch
+{
+    private static void Prefix(PoisonPower __instance, out PoisonTriggerState? __state)
+    {
+        __state = null;
+        try { __state = Tracker.BeginPoisonTrigger(__instance); }
+        catch (Exception e) { Tracker.LogError("PoisonPower.Trigger", e); }
+    }
+
+    private static void Finalizer(PoisonPower __instance, PoisonTriggerState? __state, Task? __result)
+    {
+        if (__state == null) return;
+        try { Tracker.EndPoisonTrigger(__instance.Owner, __state, __result); }
+        catch (Exception e) { Tracker.LogError("PoisonPower.Trigger end", e); }
+    }
+}
+
 [HarmonyPatch(typeof(Hook), nameof(Hook.AfterDeath))]
 internal static class AfterDeathPatch
 {

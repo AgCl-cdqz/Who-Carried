@@ -34,9 +34,25 @@ internal sealed class Fight
 
     public Dictionary<Creature, AbstractModel> DirectCallers { get; } = new(ReferenceEqualityComparer.Instance);
 
+    public Dictionary<Creature, PoisonTriggerState> PoisonTriggers { get; } = new(ReferenceEqualityComparer.Instance);
+
     public HashSet<Creature> DoomKilled { get; } = new(ReferenceEqualityComparer.Instance);
 
     public Dictionary<ulong, (int Hp, int Max)> Lows { get; } = new();
 
     public HashSet<ulong> Fallen { get; } = new();
+}
+
+internal sealed class PoisonTriggerState
+{
+    public SourceCandidate? TriggerSource { get; }
+    public IReadOnlyList<(ulong Player, int Stacks, SourceRef Source)> Accelerants { get; }
+    public int TickIndex { get; set; }
+
+    public PoisonTriggerState(SourceCandidate? triggerSource,
+                              IReadOnlyList<(ulong Player, int Stacks, SourceRef Source)> accelerants)
+    {
+        TriggerSource = triggerSource;
+        Accelerants = accelerants;
+    }
 }

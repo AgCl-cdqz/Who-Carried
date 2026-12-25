@@ -165,10 +165,13 @@ internal static class Tracker
             AttributionResult who = Attribution.Resolve(facts);
             if (effect != null && facts.Effect != null && facts.Card == null && facts.StackTop == null)
                 _log?.Write($"{Where} effect source {EffectSources.InstanceId(effect)}{PowerSides(effect)} -> {NameOf(who.PlayerId)}");
-            if (PoisonShares(facts, dealer, target, effect, directCaller) is { } shares)
+            PoisonPower? poisonTick = FactsExtractor.PoisonTick(facts, dealer, target, effect, directCaller);
+            int poisonTickIndex = AdvancePoisonTrigger(target, poisonTick, out PoisonTriggerState? poisonTrigger);
+            if (poisonTick != null && facts.HpRemoved > 0 && SplitPoison(poisonTick, facts.HpRemoved) is { } shares)
             {
                 foreach ((ulong player, int hp) in shares) RecordHit(player, who.Source, hp, 0, target, dealer, context);
                 if (absorbed > 0) _stats.RecordDamage(who.PlayerId, who.Source, 0, absorbed);
+                if (poisonTrigger != null) CreditPoisonTrigger(poisonTrigger, poisonTickIndex, shares, facts.HpRemoved);
             }
             else
             {
@@ -203,19 +206,87 @@ internal static class Tracker
                     $"dealer {Describe(dealer)}, stack [{StackIds(context)}]");
     }
 
-    private static IReadOnlyDictionary<ulong, int>? PoisonShares(DamageFacts facts, Creature? dealer, Creature target,
-                                                                 AbstractModel? effect, AbstractModel? directCaller)
+    private static IReadOnlyDictionary<ulong, int>? SplitPoison(PoisonPower poison, int hpRemoved)
     {
         try
         {
-            return facts.HpRemoved > 0 && FactsExtractor.PoisonTick(facts, dealer, target, effect, directCaller) is PoisonPower poison
-                ? DebuffBonusTracker.SplitPile(poison, facts.HpRemoved)
-                : null;
+            return DebuffBonusTracker.SplitPile(poison, hpRemoved);
         }
         catch (Exception e)
         {
             LogError("poison split", e);
             return null;
+        }
+    }
+
+    public static PoisonTriggerState? BeginPoisonTrigger(PoisonPower poison)
+    {
+        if (poison.Owner is not { IsEnemy: true } target) return null;
+        SourceCandidate? triggerSource = null;
+        AbstractModel? caller = SelfFire.Caller(typeof(PoisonPower));
+        if (caller is CardModel callerCard &&
+            GameCompat.RunningCardContext() is PlayerChoiceContext cardContext &&
+            FactsExtractor.StackTop(cardContext) is { OwnerId: not null } playing &&
+            playing.Source.Id == callerCard.Id.Entry)
+        {
+            triggerSource = playing;
+        }
+        else if (caller != null)
+        {
+            AbstractModel? running = SupportSources.Running ?? EffectSources.Running;
+            if (running != null && running.Id.Entry == caller.Id.Entry &&
+                FactsExtractor.Candidate(running) is { OwnerId: not null } candidate)
+                triggerSource = candidate;
+            else if (caller is RelicModel kind && _run != null)
+            {
+                List<RelicModel> held = _run.Players.SelectMany(p => p.Relics).Where(r => r.GetType() == kind.GetType()).ToList();
+                if (held.Count == 1) triggerSource = FactsExtractor.Candidate(held[0]);
+            }
+        }
+        var accelerants = new List<(ulong Player, int Stacks, SourceRef Source)>();
+        if (target.CombatState != null)
+        {
+            foreach (Creature opponent in target.CombatState.GetOpponentsOf(target))
+            {
+                if (!opponent.IsAlive) continue;
+                if (opponent.GetPower<AccelerantPower>() is { Amount: > 0 } acc &&
+                    FactsExtractor.PlayerIdOf(opponent) is ulong playerId)
+                    accelerants.Add((playerId, acc.Amount, FactsExtractor.Candidate(acc).Source));
+            }
+        }
+        if (triggerSource == null && accelerants.Count == 0) return null;
+        var state = new PoisonTriggerState(triggerSource, accelerants);
+        Fight.Now.PoisonTriggers[target] = state;
+        return state;
+    }
+
+    public static void EndPoisonTrigger(Creature target, PoisonTriggerState state, Task? result)
+    {
+        void Clear()
+        {
+            if (Fight.Now.PoisonTriggers.TryGetValue(target, out PoisonTriggerState? current) && ReferenceEquals(current, state))
+                Fight.Now.PoisonTriggers.Remove(target);
+        }
+        if (result == null || result.IsCompleted) Clear();
+        else _ = result.ContinueWith(_ => Clear(), TaskContinuationOptions.ExecuteSynchronously);
+    }
+
+    private static int AdvancePoisonTrigger(Creature target, PoisonPower? poisonTick, out PoisonTriggerState? state)
+    {
+        state = null;
+        if (poisonTick == null || !Fight.Now.PoisonTriggers.TryGetValue(target, out state)) return 0;
+        return state.TickIndex++;
+    }
+
+    private static void CreditPoisonTrigger(PoisonTriggerState state, int tickIndex,
+                                            IReadOnlyDictionary<ulong, int> poisonShares, int totalHp)
+    {
+        IReadOnlyList<PoisonBonusEntry> credits = PoisonBonus.Credits(tickIndex, state.TriggerSource, state.Accelerants, poisonShares);
+        foreach (PoisonBonusEntry entry in credits)
+        {
+            _stats.RecordBuffBonus(entry.Giver, entry.Source, entry.Amount);
+            _log?.Write($"{Where} " + LogReplay.BuffBonusLine(NameOf(entry.Giver), entry.Source, entry.Amount,
+                NameOf(entry.PoisonOwner), $"poison tick #{tickIndex + 1}, {totalHp} hp"));
         }
     }
 
