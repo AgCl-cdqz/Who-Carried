@@ -210,7 +210,7 @@ internal static class DevPreview
             long[] boundaries = { 61, 60, 599, 600, 3599, 3600, 35999, 36000, 359999, 1 };
             long[] sweep = Enumerable.Range(0, 60).Select(i => 60L + i)
                 .Concat(Enumerable.Range(0, 60).Select(i => 35940L + i)).ToArray();
-            foreach (long seconds in boundaries.Concat(sweep).Concat(sweep.Reverse()))
+            foreach (long seconds in boundaries.Concat(sweep).Concat(Enumerable.Reverse(sweep)))
                 RequireTimerStable(baseline, await Read(seconds), seconds);
 
             await Read(36000);
