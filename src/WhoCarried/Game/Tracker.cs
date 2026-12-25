@@ -142,7 +142,7 @@ internal static class Tracker
     public static void OnDamage(PlayerChoiceContext? context, Creature? dealer, DamageResult result, Creature target,
                                 CardModel? cardSource)
     {
-        AbstractModel? effect = EffectSources.DamageSource;
+        AbstractModel? effect = EffectSources.DamageSource ?? EffectSources.Running;
         AbstractModel? directCaller = SelfFire.Take(target);
         DamageFacts facts = FactsExtractor.Extract(context, dealer, result, target, cardSource, effect, directCaller);
         DebuffBonusTracker.PendingHit? boosted = DebuffBonusTracker.Take(target);
