@@ -27,6 +27,49 @@ public static class DebuffBonus
         return SplitIndexed(extra, multipliers.Select(m => m > 1m ? (decimal)Math.Log((double)m) : 0m).ToList());
     }
 
+    public static int[] ReducedCost(decimal modifiedAmount, IReadOnlyList<decimal> multipliers, int block, int hpCap,
+                                    decimal? uncappedAmount = null, decimal? cap = null)
+    {
+        var none = new int[multipliers.Count];
+        if (modifiedAmount <= 0m || hpCap <= 0) return none;
+        decimal product = 1m;
+        foreach (decimal m in multipliers)
+            if (m > 0m && m < 1m) product *= m;
+        if (product >= 1m) return none;
+        decimal full = (uncappedAmount ?? modifiedAmount) / product;
+        if (cap is decimal limit) full = Math.Min(full, limit);
+        int lost = HpDifference(full, modifiedAmount, block, hpCap);
+        return SplitIndexed(lost, multipliers.Select(m => m > 0m && m < 1m ? (decimal)-Math.Log((double)m) : 0m).ToList());
+    }
+
+    public static (int[] Multiplicative, int[] Additive) ExtraCost(decimal modifiedAmount, IReadOnlyList<decimal> multipliers,
+                                                                   IReadOnlyList<decimal> additives, int block, int hpCap,
+                                                                   decimal? uncappedAmount = null, decimal? cap = null)
+    {
+        var noMult = new int[multipliers.Count];
+        var noAdd = new int[additives.Count];
+        if (modifiedAmount <= 0m || hpCap <= 0) return (noMult, noAdd);
+        decimal product = 1m;
+        foreach (decimal m in multipliers)
+            if (m > 1m) product *= m;
+        decimal addSum = additives.Sum(a => Math.Max(0m, a));
+        if (product <= 1m && addSum <= 0m) return (noMult, noAdd);
+        decimal preCap = uncappedAmount ?? modifiedAmount;
+        decimal withoutMult = product > 1m ? preCap / product : preCap;
+        decimal withoutAll = Math.Max(0m, withoutMult - addSum);
+        if (cap is decimal limit)
+        {
+            withoutMult = Math.Min(withoutMult, limit);
+            withoutAll = Math.Min(withoutAll, limit);
+        }
+        int totalExtra = HpDifference(modifiedAmount, withoutAll, block, hpCap);
+        int multExtra = Math.Min(totalExtra, HpDifference(modifiedAmount, withoutMult, block, hpCap));
+        int addExtra = Math.Max(0, totalExtra - multExtra);
+        int[] multShares = SplitIndexed(multExtra, multipliers.Select(m => m > 1m ? (decimal)Math.Log((double)m) : 0m).ToList());
+        int[] addShares = SplitIndexed(addExtra, additives.Select(a => Math.Max(0m, a)).ToList());
+        return (multShares, addShares);
+    }
+
     public static IReadOnlyDictionary<ulong, int> Split(int amount, IReadOnlyList<(ulong Player, int Weight)> weights)
     {
         int[] shares = SplitIndexed(amount, weights.Select(w => (decimal)w.Weight).ToList());

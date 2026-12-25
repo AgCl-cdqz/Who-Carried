@@ -42,7 +42,7 @@ public sealed class TurnKeptOff<TKey> where TKey : notnull
         _dead.Clear();
     }
 
-    public TurnKept Hit(TKey blocker, TKey victim, int block, int hp, IReadOnlyList<decimal?> sizes)
+    public TurnKept Hit(TKey blocker, TKey victim, int block, int hp, IReadOnlyList<decimal?> sizes, bool unblockable = false)
     {
         if (sizes.Count != Versions) throw new ArgumentException("one size per version", nameof(sizes));
         decimal real = sizes[0] ?? throw new ArgumentException("the real hit's size", nameof(sizes));
@@ -61,14 +61,14 @@ public sealed class TurnKeptOff<TKey> where TKey : notnull
             int h = dead[m] ? 0 : Math.Max(0, hp - hpBehind[m]);
             if (sizes[m] == null) counted = false;
             decimal size = sizes[m] ?? real;
-            blockBefore[m] = b;
+            blockBefore[m] = unblockable ? 0 : b;
             if (dead[m])
             {
                 blockAfter[m] = b;
                 hpAfter[m] = 0;
                 continue;
             }
-            decimal blocked = Math.Min(b, size);
+            decimal blocked = unblockable ? 0m : Math.Min(b, size);
             blockAfter[m] = b - (int)blocked;
             loss[m] = Math.Min(h, (int)(size - blocked));
             hpAfter[m] = h - loss[m];
