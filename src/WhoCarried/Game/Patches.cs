@@ -169,18 +169,36 @@ internal static class DoomKillPatch
 [HarmonyPatch(typeof(PoisonPower), nameof(PoisonPower.Trigger))]
 internal static class PoisonTriggerPatch
 {
-    private static void Prefix(PoisonPower __instance, out PoisonTriggerState? __state)
+    private static void Prefix(PoisonPower __instance, out EffectScopes.Frame? __state)
     {
         __state = null;
         try { __state = Tracker.BeginPoisonTrigger(__instance); }
         catch (Exception e) { Tracker.LogError("PoisonPower.Trigger", e); }
     }
 
-    private static void Finalizer(PoisonPower __instance, PoisonTriggerState? __state, Task? __result)
+    private static void Finalizer(EffectScopes.Frame? __state, Task? __result)
     {
         if (__state == null) return;
-        try { Tracker.EndPoisonTrigger(__instance.Owner, __state, __result); }
+        try { Tracker.EndPoisonTrigger(__state, __result); }
         catch (Exception e) { Tracker.LogError("PoisonPower.Trigger end", e); }
+    }
+}
+
+[HarmonyPatch(typeof(CardModel), nameof(CardModel.OnPlayWrapper))]
+internal static class CardOnPlayWrapperPatch
+{
+    private static void Prefix(CardModel __instance, out EffectScopes.Frame? __state)
+    {
+        __state = null;
+        try { __state = Tracker.BeginCardPlay(__instance); }
+        catch (Exception e) { Tracker.LogError("CardModel.OnPlayWrapper", e); }
+    }
+
+    private static void Finalizer(EffectScopes.Frame? __state, Task? __result)
+    {
+        if (__state == null) return;
+        try { Tracker.EndCardPlay(__state, __result); }
+        catch (Exception e) { Tracker.LogError("CardModel.OnPlayWrapper end", e); }
     }
 }
 

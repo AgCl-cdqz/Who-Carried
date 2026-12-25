@@ -32,9 +32,7 @@ internal sealed class Fight
 
     public AbsorbLedger Absorbed { get; } = new();
 
-    public Dictionary<Creature, AbstractModel> DirectCallers { get; } = new(ReferenceEqualityComparer.Instance);
-
-    public Dictionary<Creature, PoisonTriggerState> PoisonTriggers { get; } = new(ReferenceEqualityComparer.Instance);
+    public Dictionary<Creature, List<DirectCallerEntry>> DirectCallers { get; } = new(ReferenceEqualityComparer.Instance);
 
     public HashSet<Creature> DoomKilled { get; } = new(ReferenceEqualityComparer.Instance);
 
@@ -43,15 +41,25 @@ internal sealed class Fight
     public HashSet<ulong> Fallen { get; } = new();
 }
 
+internal sealed class DirectCallerEntry
+{
+    public AbstractModel? Source { get; }
+    public bool Consumed { get; set; }
+
+    public DirectCallerEntry(AbstractModel? source) => Source = source;
+}
+
 internal sealed class PoisonTriggerState
 {
+    public Creature Target { get; }
     public SourceCandidate? TriggerSource { get; }
     public IReadOnlyList<(ulong Player, int Stacks, SourceRef Source)> Accelerants { get; }
     public int TickIndex { get; set; }
 
-    public PoisonTriggerState(SourceCandidate? triggerSource,
+    public PoisonTriggerState(Creature target, SourceCandidate? triggerSource,
                               IReadOnlyList<(ulong Player, int Stacks, SourceRef Source)> accelerants)
     {
+        Target = target;
         TriggerSource = triggerSource;
         Accelerants = accelerants;
     }

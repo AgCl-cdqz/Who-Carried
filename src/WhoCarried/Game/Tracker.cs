@@ -81,6 +81,7 @@ internal static class Tracker
         CardCreationSources.NewFight();
         SupportSources.NewFight();
         PotionUse.NewFight();
+        ResetScopes();
         _run = run;
         string key = GameReader.RunKey(run);
         bool loaded = _origin.TakeLoadedFromSave(GameReader.ReloadCount());
@@ -134,6 +135,7 @@ internal static class Tracker
         CardCreationSources.NewFight();
         SupportSources.NewFight();
         PotionUse.NewFight();
+        ResetScopes();
         string label = GameReader.EncounterLabel(combat);
         string room = GameReader.RoomType(run);
         _stats.BeginFight(run.CurrentActIndex + 1, run.TotalFloor, label, room);
@@ -219,17 +221,39 @@ internal static class Tracker
         }
     }
 
-    public static PoisonTriggerState? BeginPoisonTrigger(PoisonPower poison)
+    private static readonly EffectScopes ActiveCards = new();
+    private static readonly EffectScopes PoisonTriggerScopes = new();
+
+    private static void ResetScopes()
+    {
+        ActiveCards.NewFight();
+        PoisonTriggerScopes.NewFight();
+    }
+
+    public static EffectScopes.Frame BeginCardPlay(CardModel card) => ActiveCards.EnterEffect(card);
+
+    public static void EndCardPlay(EffectScopes.Frame frame, Task? result) => ActiveCards.LeaveEffect(frame, result);
+
+    private static SourceCandidate? ActiveCardMatching(CardModel callerCard)
+    {
+        if (ActiveCards.Effect is CardModel active && active.Id.Entry == callerCard.Id.Entry &&
+            FactsExtractor.Candidate(active) is { OwnerId: not null } liveCard)
+            return liveCard;
+        if (GameCompat.RunningCardContext() is PlayerChoiceContext cardContext &&
+            FactsExtractor.StackTop(cardContext) is { OwnerId: not null } playing &&
+            playing.Source.Id == callerCard.Id.Entry)
+            return playing;
+        return null;
+    }
+
+    public static EffectScopes.Frame? BeginPoisonTrigger(PoisonPower poison)
     {
         if (poison.Owner is not { IsEnemy: true } target) return null;
         SourceCandidate? triggerSource = null;
         AbstractModel? caller = SelfFire.Caller(typeof(PoisonPower));
-        if (caller is CardModel callerCard &&
-            GameCompat.RunningCardContext() is PlayerChoiceContext cardContext &&
-            FactsExtractor.StackTop(cardContext) is { OwnerId: not null } playing &&
-            playing.Source.Id == callerCard.Id.Entry)
+        if (caller is CardModel callerCard)
         {
-            triggerSource = playing;
+            triggerSource = ActiveCardMatching(callerCard);
         }
         else if (caller != null)
         {
@@ -255,26 +279,19 @@ internal static class Tracker
             }
         }
         if (triggerSource == null && accelerants.Count == 0) return null;
-        var state = new PoisonTriggerState(triggerSource, accelerants);
-        Fight.Now.PoisonTriggers[target] = state;
-        return state;
+        var state = new PoisonTriggerState(target, triggerSource, accelerants);
+        return PoisonTriggerScopes.EnterEffect(state);
     }
 
-    public static void EndPoisonTrigger(Creature target, PoisonTriggerState state, Task? result)
-    {
-        void Clear()
-        {
-            if (Fight.Now.PoisonTriggers.TryGetValue(target, out PoisonTriggerState? current) && ReferenceEquals(current, state))
-                Fight.Now.PoisonTriggers.Remove(target);
-        }
-        if (result == null || result.IsCompleted) Clear();
-        else _ = result.ContinueWith(_ => Clear(), TaskContinuationOptions.ExecuteSynchronously);
-    }
+    public static void EndPoisonTrigger(EffectScopes.Frame frame, Task? result) =>
+        PoisonTriggerScopes.LeaveEffect(frame, result);
 
     private static int AdvancePoisonTrigger(Creature target, PoisonPower? poisonTick, out PoisonTriggerState? state)
     {
         state = null;
-        if (poisonTick == null || !Fight.Now.PoisonTriggers.TryGetValue(target, out state)) return 0;
+        if (poisonTick == null || PoisonTriggerScopes.Effect is not PoisonTriggerState active ||
+            !ReferenceEquals(active.Target, target)) return 0;
+        state = active;
         return state.TickIndex++;
     }
 
@@ -972,6 +989,7 @@ internal static class Tracker
         CardCreationSources.NewFight();
         SupportSources.NewFight();
         PotionUse.NewFight();
+        ResetScopes();
         CommitFightLows();
         Fight.Reset();
         _stats.EndFight();
@@ -985,6 +1003,7 @@ internal static class Tracker
         CardCreationSources.NewFight();
         SupportSources.NewFight();
         PotionUse.NewFight();
+        ResetScopes();
         // The Heart of the Spire mod ends a won run a second time as a defeat; the game's own history keeps the win.
         if (_stats.Finished && _stats.Victory == true && !isVictory)
         {
@@ -1120,12 +1139,9 @@ internal static class Tracker
         if (!creature.IsEnemy || creature.IsDead || FactsExtractor.HpInfinite(creature)) return;
         int cut = HpCut.Amount(creature.CurrentHp, amount);
         if (cut <= 0) return;
-        SourceCandidate? by = EffectSources.Running is AbstractModel running ? FactsExtractor.Candidate(running) : null;
-        if (by?.OwnerId == null && SelfFire.Caller() is CardModel callerCard &&
-            GameCompat.RunningCardContext() is PlayerChoiceContext cardContext &&
-            FactsExtractor.StackTop(cardContext) is { OwnerId: not null } playing &&
-            playing.Source.Id == callerCard.Id.Entry)
-            by = playing;
+        SourceCandidate? by = SelfFire.Caller() is CardModel callerCard ? ActiveCardMatching(callerCard) : null;
+        if (by?.OwnerId == null)
+            by = EffectSources.Running is AbstractModel running ? FactsExtractor.Candidate(running) : null;
         if (by?.OwnerId == null && SelfFire.Caller() is RelicModel kind && _run != null)
         {
             List<RelicModel> held = _run.Players.SelectMany(p => p.Relics).Where(r => r.GetType() == kind.GetType()).ToList();

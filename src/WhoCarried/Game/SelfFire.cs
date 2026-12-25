@@ -13,20 +13,51 @@ namespace WhoCarried.Game;
 
 internal static class SelfFire
 {
-    private static Dictionary<Creature, AbstractModel> Direct => Fight.Now.DirectCallers;
+    private static Dictionary<Creature, List<DirectCallerEntry>> Direct => Fight.Now.DirectCallers;
 
-    public static AbstractModel? Take(Creature target) => Direct.Remove(target, out AbstractModel? source) ? source : null;
+    public static AbstractModel? Take(Creature target)
+    {
+        if (!Direct.TryGetValue(target, out List<DirectCallerEntry>? stack)) return null;
+        for (int i = stack.Count - 1; i >= 0; i--)
+        {
+            if (stack[i].Consumed) continue;
+            stack[i].Consumed = true;
+            return stack[i].Source;
+        }
+        return null;
+    }
 
-    public static void OnDamageCommand(IEnumerable<Creature> targets, bool hasCard)
+    public static List<(Creature Target, DirectCallerEntry Entry)> OnDamageCommand(IEnumerable<Creature> targets, bool hasCard)
     {
         AbstractModel? source = hasCard ? null : Caller();
         if (source is MonsterModel or CardModel) source = null;
+        var added = new List<(Creature, DirectCallerEntry)>();
         foreach (Creature target in targets)
         {
             if (target == null) continue;
-            if (source != null) Direct[target] = source;
-            else Direct.Remove(target);
+            if (!Direct.TryGetValue(target, out List<DirectCallerEntry>? stack)) Direct[target] = stack = new();
+            var entry = new DirectCallerEntry(source);
+            stack.Add(entry);
+            added.Add((target, entry));
         }
+        return added;
+    }
+
+    public static void FinishDamageCommand(List<(Creature Target, DirectCallerEntry Entry)>? entries, Task? result)
+    {
+        if (entries == null || entries.Count == 0) return;
+        Dictionary<Creature, List<DirectCallerEntry>> ledger = Direct;
+        void Clear()
+        {
+            foreach ((Creature target, DirectCallerEntry entry) in entries)
+            {
+                if (!ledger.TryGetValue(target, out List<DirectCallerEntry>? stack)) continue;
+                stack.Remove(entry);
+                if (stack.Count == 0) ledger.Remove(target);
+            }
+        }
+        if (result == null || result.IsCompleted) Clear();
+        else _ = result.ContinueWith(_ => Clear(), TaskContinuationOptions.ExecuteSynchronously);
     }
 
     internal static AbstractModel? Caller(Type? skip = null)
@@ -108,8 +139,9 @@ internal static class DamageCommandPatch
     private static IEnumerable<MethodBase> TargetMethods() =>
         typeof(CreatureCmd).GetMethods(BindingFlags.Public | BindingFlags.Static).Where(m => m.Name == nameof(CreatureCmd.Damage));
 
-    private static void Prefix(MethodBase __originalMethod, object?[] __args)
+    private static void Prefix(MethodBase __originalMethod, object?[] __args, out List<(Creature Target, DirectCallerEntry Entry)>? __state)
     {
+        __state = null;
         try
         {
             ParameterInfo[] parameters = __originalMethod.GetParameters();
@@ -133,11 +165,18 @@ internal static class DamageCommandPatch
                         break;
                 }
             }
-            if (targets.Count > 0) SelfFire.OnDamageCommand(targets, hasCard);
+            if (targets.Count > 0) __state = SelfFire.OnDamageCommand(targets, hasCard);
         }
         catch (Exception e)
         {
             Tracker.LogError("damage command", e);
         }
+    }
+
+    private static void Finalizer(List<(Creature Target, DirectCallerEntry Entry)>? __state, Task? __result)
+    {
+        if (__state == null) return;
+        try { SelfFire.FinishDamageCommand(__state, __result); }
+        catch (Exception e) { Tracker.LogError("damage command end", e); }
     }
 }

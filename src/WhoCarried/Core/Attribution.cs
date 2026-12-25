@@ -18,7 +18,11 @@ public static class Attribution
             return new AttributionResult(facts.DealerPlayerId ?? facts.Pet.OwnerId, source);
         }
         SourceCandidate? chosen = facts.Card ?? facts.DirectCaller ?? facts.StackTop ?? facts.Effect ?? facts.Fallback;
-        ulong? owner = facts.DealerPlayerId ?? chosen?.OwnerId ?? (chosen == facts.DirectCaller ? facts.StackTop?.OwnerId ?? facts.Effect?.OwnerId : null);
+        ulong? owner = facts.DealerPlayerId ?? chosen?.OwnerId ??
+            (chosen != null && chosen == facts.DirectCaller
+                ? facts.StackTop?.OwnerId ?? facts.Effect?.OwnerId ??
+                  (facts.Fallback != null && facts.Fallback.Source == chosen.Source ? facts.Fallback.OwnerId : null)
+                : null);
         return new AttributionResult(owner, chosen?.Source ?? SourceRef.Unknown);
     }
 

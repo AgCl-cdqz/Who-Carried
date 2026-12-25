@@ -25,7 +25,14 @@ internal static class FactsExtractor
             Fallback: dealer == null ? PoisonFallback(target) : null,
             Effect: dealer == null && effect != null ? Safe(() => Candidate(effect)) : null,
             TargetHpInfinite: HpInfinite(target),
-            DirectCaller: directCaller != null ? Safe(() => Candidate(directCaller)) : null);
+            DirectCaller: ResolveDirectCaller(target, directCaller));
+
+    private static SourceCandidate? ResolveDirectCaller(Creature target, AbstractModel? directCaller)
+    {
+        if (directCaller == null) return null;
+        AbstractModel resolved = directCaller is PoisonPower ? (AbstractModel?)target.GetPower<PoisonPower>() ?? directCaller : directCaller;
+        return Safe(() => Candidate(resolved));
+    }
 
     public static ulong? PlayerIdOf(Creature? creature) => creature?.Player?.NetId ?? creature?.PetOwner?.NetId;
 
