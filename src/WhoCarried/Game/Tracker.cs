@@ -305,20 +305,24 @@ internal static class Tracker
         DebuffBonusTracker.Calc? calc = DebuffBonusTracker.TakeCalc(target, dealer, amount, props);
         decimal? baseDamage = calc?.Damage;
         MegaCrit.Sts2.Core.Entities.Cards.CardPlay? cardPlay = calc?.CardPlay;
+        bool hasAdd = calc == null || calc.HookType.HasFlag(ModifyDamageHookType.Additive);
+        bool hasMult = calc == null || calc.HookType.HasFlag(ModifyDamageHookType.Multiplicative);
         decimal? cap = _run != null && amount > 0m
             ? DebuffBonusTracker.DamageCap(_run, target, dealer, amount, props, cardSource, cardPlay)
             : null;
-        decimal? uncapped = cap != null && _run != null && baseDamage is decimal start
+        decimal? uncapped = cap != null && _run != null && (hasAdd || hasMult) && baseDamage is decimal start
             ? DebuffBonusTracker.UncappedDamage(_run, target, dealer, start, props, cardSource, cardPlay)
             : null;
-        DebuffBonusTracker.BeforeDamage(target, amount, props, dealer, cardSource, cardPlay, uncapped, cap);
-        NoteGiftedHit(target, amount, props, dealer, cardSource, cardPlay, uncapped, cap);
+        if (hasMult) DebuffBonusTracker.BeforeDamage(target, amount, props, dealer, cardSource, cardPlay, uncapped, cap);
+        else DebuffBonusTracker.Clear(target);
+        if (hasAdd) NoteGiftedHit(target, amount, props, dealer, cardSource, cardPlay, uncapped, cap);
+        else Fight.Now.GiftedHits.Remove(target);
         AbsorbLayers.Starting(target);
         if (dealer == null) return;
 
         if (target.IsEnemy && FactsExtractor.PlayerIdOf(dealer) is ulong attacker)
         {
-            if (amount <= 0m || FactsExtractor.HpInfinite(target)) return;
+            if (!hasMult || amount <= 0m || FactsExtractor.HpInfinite(target)) return;
             IReadOnlyList<DebuffBonusTracker.Amplifier> weaks = DebuffBonusTracker.DamageMultipliers(dealer, target, amount, props, dealer, cardSource, m => m > 0m && m < 1m);
             if (weaks.Count > 0)
             {
@@ -333,40 +337,57 @@ internal static class Tracker
 
         if (!dealer.IsEnemy || FactsExtractor.PlayerIdOf(target) is not ulong victim) return;
         bool unblockable = props.HasFlag(ValueProp.Unblockable);
+        Creature blocker = target.PetOwner?.Creature ?? target;
+        int block = blocker.Block;
         Creature? preBlockRedirect = null;
         Creature? unblockedRedirect = null;
         try
         {
             preBlockRedirect = Hook.ModifyPreBlockDamageTarget(target.CombatState, target, amount, props, dealer);
-            if (preBlockRedirect == null)
-                unblockedRedirect = Hook.ModifyUnblockedDamageTarget(target.CombatState, target, amount, props, dealer);
+            if (ReferenceEquals(preBlockRedirect, target)) preBlockRedirect = null;
+            decimal afterPre = preBlockRedirect != null ? Math.Max(0m, amount - preBlockRedirect.CurrentHp) : amount;
+            decimal afterBlock = unblockable ? afterPre : Math.Max(0m, afterPre - block);
+            unblockedRedirect = Hook.ModifyUnblockedDamageTarget(target.CombatState, target, afterBlock, props, dealer);
         }
         catch (Exception) { }
-        Creature receiver = preBlockRedirect ?? (unblockedRedirect != null && !ReferenceEquals(unblockedRedirect, target) ? unblockedRedirect : target);
-        bool effectiveUnblockable = unblockable || preBlockRedirect != null;
-        Creature blocker = target.PetOwner?.Creature ?? target;
-        int block = blocker.Block;
+        Creature receiver = unblockedRedirect != null && !ReferenceEquals(unblockedRedirect, target) ? unblockedRedirect : target;
         int hp = receiver.CurrentHp;
+        int preHp = preBlockRedirect?.CurrentHp ?? 0;
 
-        CreditKeptOff(target, receiver, blocker, amount, baseDamage, props, dealer, cardSource, victim, block, hp, cap, effectiveUnblockable);
+        CreditKeptOff(target, receiver, blocker, amount, baseDamage, props, dealer, cardSource, victim, block, hp, cap,
+            unblockable, preBlockRedirect, preHp, hasAdd, hasMult);
 
-        IReadOnlyList<DebuffBonusTracker.Amplifier> multDebuffs = DebuffBonusTracker.DamageMultipliers(target, target, amount, props, dealer, cardSource, m => m > 1m);
+        IReadOnlyList<DebuffBonusTracker.Amplifier> multDebuffs = hasMult
+            ? DebuffBonusTracker.DamageMultipliers(target, target, amount, props, dealer, cardSource, m => m > 1m)
+            : Array.Empty<DebuffBonusTracker.Amplifier>();
         var addDebuffs = new List<(PowerModel Power, decimal Amount)>();
-        foreach (PowerModel power in target.Powers.ToList())
+        if (hasAdd)
         {
-            if (power.Type != PowerType.Debuff) continue;
-            decimal added;
-            try { added = GameCompat.DamageAdditive(power, target, amount, props, dealer, cardSource, cardPlay); }
-            catch (Exception) { continue; }
-            if (added > 0m) addDebuffs.Add((power, added));
+            foreach (PowerModel power in target.Powers.ToList())
+            {
+                if (power.Type != PowerType.Debuff) continue;
+                decimal added;
+                try { added = GameCompat.DamageAdditive(power, target, amount, props, dealer, cardSource, cardPlay); }
+                catch (Exception) { continue; }
+                if (added > 0m) addDebuffs.Add((power, added));
+            }
         }
         if (multDebuffs.Count > 0 || addDebuffs.Count > 0)
         {
-            int costBlock = effectiveUnblockable ? 0 : block;
+            decimal otherMult = 1m;
+            if (addDebuffs.Count > 0 && _run != null)
+            {
+                decimal multProd = 1m;
+                foreach (DebuffBonusTracker.Amplifier a in multDebuffs)
+                    if (a.Multiplier > 1m) multProd *= a.Multiplier;
+                decimal totalMult = DebuffBonusTracker.DamageMultiplier(_run, target, dealer, props, cardSource, cardPlay);
+                otherMult = multProd > 0m ? totalMult / multProd : totalMult;
+            }
+            int costBlock = unblockable ? 0 : block;
             (int[] multExtras, int[] addExtras) = DebuffBonus.ExtraCost(amount,
                 multDebuffs.Select(v => v.Multiplier).ToList(),
                 addDebuffs.Select(a => a.Amount).ToList(),
-                costBlock, hp, uncapped, cap);
+                costBlock, hp, uncapped, cap, otherMult, preHp);
             for (int i = 0; i < multDebuffs.Count; i++)
                 _stats.RecordDebuffCost(victim, DebuffRef(multDebuffs[i].Power), RunStats.CostTaken, multExtras[i]);
             for (int i = 0; i < addDebuffs.Count; i++)
@@ -379,13 +400,16 @@ internal static class Tracker
 
     private static void CreditKeptOff(Creature target, Creature receiver, Creature blocker, decimal amount, decimal? baseDamage, ValueProp props,
                                       Creature dealer, CardModel? cardSource, ulong victim, int block, int hp, decimal? cap = null,
-                                      bool unblockable = false)
+                                      bool unblockable = false, Creature? preVictim = null, int preHp = 0,
+                                      bool hasAdd = true, bool hasMult = true)
     {
-        IReadOnlyList<DebuffBonusTracker.Amplifier> reducers = DebuffBonusTracker.Reducers(dealer, target, amount, props, cardSource);
+        IReadOnlyList<DebuffBonusTracker.Amplifier> reducers = hasMult
+            ? DebuffBonusTracker.Reducers(dealer, target, amount, props, cardSource)
+            : Array.Empty<DebuffBonusTracker.Amplifier>();
         List<(ulong Player, SourceRef Debuff, decimal Strength)> parts =
-            props.IsPoweredAttack() && _run != null ? StrengthLossParts(dealer) : new();
+            hasAdd && props.IsPoweredAttack() && _run != null ? StrengthLossParts(dealer) : new();
         decimal removed = parts.Sum(p => p.Strength);
-        IReadOnlyList<(PowerModel Power, ulong Giver, decimal Multiplier)> protectors = _run != null
+        IReadOnlyList<(PowerModel Power, ulong Giver, decimal Multiplier)> protectors = hasMult && _run != null
             ? DebuffBonusTracker.Protectors(target, dealer, amount, props, cardSource, victim)
             : Array.Empty<(PowerModel, ulong, decimal)>();
         decimal multiplier = removed > 0m ? DebuffBonusTracker.DamageMultiplier(_run!, target, dealer, props, cardSource) : 1m;
@@ -404,7 +428,8 @@ internal static class Tracker
                 start + (without.HasFlag(KeptKinds.StrengthLoss) ? removed : 0m), props, cardSource, leaveOut);
         }
 
-        TurnKept kept = Fight.Now.KeptOff.Hit(blocker, receiver, block, hp, sizes, unblockable);
+        TurnKept kept = Fight.Now.KeptOff.Hit(blocker, receiver, block, hp, sizes, unblockable,
+            hasPreVictim: preVictim != null, preVictim: preVictim, preHp: preHp);
         if (!kept.Counted && (reducers.Count > 0 || removed > 0m || protectors.Count > 0))
         {
             IEnumerable<string> kinds = reducers.Select(r => r.Power.Id.Entry)

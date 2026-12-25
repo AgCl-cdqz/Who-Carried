@@ -76,9 +76,15 @@ internal static class DebuffBonusTracker
         return found;
     }
 
+    [ThreadStatic]
+    private static bool _probing;
+
+    public static void Clear(Creature target) => Fight.Now.BoostedHits.Remove(target);
+
     public static decimal DamageMultiplier(IRunState run, Creature target, Creature dealer, ValueProp props, CardModel? cardSource,
                                            CardPlay? cardPlay = null)
     {
+        _probing = true;
         try
         {
             return GameCompat.ModifyDamage(run, target.CombatState, target, dealer, 1m, props, cardSource,
@@ -88,11 +94,13 @@ internal static class DebuffBonusTracker
         {
             return 1m;
         }
+        finally { _probing = false; }
     }
 
     public static decimal? DamageCap(IRunState run, Creature target, Creature? dealer, decimal amount, ValueProp props,
                                      CardModel? cardSource, CardPlay? cardPlay = null)
     {
+        _probing = true;
         try
         {
             decimal probe = amount + 1m;
@@ -101,24 +109,31 @@ internal static class DebuffBonusTracker
             return capped < probe ? capped : null;
         }
         catch (Exception) { return null; }
+        finally { _probing = false; }
     }
 
     public static decimal? UncappedDamage(IRunState run, Creature target, Creature? dealer, decimal baseDamage, ValueProp props,
                                           CardModel? cardSource, CardPlay? cardPlay = null)
     {
+        _probing = true;
         try
         {
             return GameCompat.ModifyDamage(run, target.CombatState, target, dealer, baseDamage, props, cardSource,
                 ModifyDamageHookType.Additive | ModifyDamageHookType.Multiplicative, CardPreviewMode.None, cardPlay);
         }
         catch (Exception) { return null; }
+        finally { _probing = false; }
     }
 
-    internal sealed record Calc(Creature? Dealer, ValueProp Props, decimal Damage, decimal Result, CardPlay? CardPlay = null);
+    internal sealed record Calc(Creature? Dealer, ValueProp Props, decimal Damage, decimal Result, CardPlay? CardPlay = null,
+                                ModifyDamageHookType HookType = ModifyDamageHookType.All);
 
     public static void OnDamageCalculated(Creature target, Creature? dealer, decimal damage, ValueProp props, decimal result,
-                                          CardPlay? cardPlay = null) =>
-        Fight.Now.Calcs[target] = new Calc(dealer, props, damage, result, cardPlay);
+                                          CardPlay? cardPlay = null, ModifyDamageHookType hookType = ModifyDamageHookType.All)
+    {
+        if (_probing) return;
+        Fight.Now.Calcs[target] = new Calc(dealer, props, damage, result, cardPlay, hookType);
+    }
 
     public static Calc? TakeCalc(Creature target, Creature? dealer, decimal amount, ValueProp props) =>
         Fight.Now.Calcs.Remove(target, out Calc? calc) && ReferenceEquals(calc.Dealer, dealer) && calc.Props == props && calc.Result == amount
@@ -146,6 +161,7 @@ internal static class DebuffBonusTracker
     public static decimal? DamageWithout(IRunState run, Creature target, Creature dealer, decimal damage, ValueProp props,
         CardModel? cardSource, IReadOnlyCollection<AbstractModel> leaveOut)
     {
+        _probing = true;
         try
         {
             decimal added = GameCompat.ModifyDamage(run, target.CombatState, target, dealer, damage, props, cardSource,
@@ -157,6 +173,7 @@ internal static class DebuffBonusTracker
                 cardSource, ModifyDamageHookType.Cap, CardPreviewMode.None));
         }
         catch (Exception) { return null; }
+        finally { _probing = false; }
     }
 
     public static IReadOnlyList<(PowerModel Power, int Amount)> TemporaryStrengthLoss(Creature enemy) =>

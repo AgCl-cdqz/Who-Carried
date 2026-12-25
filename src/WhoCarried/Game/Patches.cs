@@ -49,8 +49,8 @@ internal static class ModifyDamagePatch
                                 CardPlay? cardPlay, ModifyDamageHookType modifyDamageHookType, CardPreviewMode previewMode,
                                 decimal __result)
     {
-        if (target == null || modifyDamageHookType != ModifyDamageHookType.All || previewMode != CardPreviewMode.None) return;
-        try { DebuffBonusTracker.OnDamageCalculated(target, dealer, damage, props, __result, cardPlay); }
+        if (target == null || previewMode != CardPreviewMode.None) return;
+        try { DebuffBonusTracker.OnDamageCalculated(target, dealer, damage, props, __result, cardPlay, modifyDamageHookType); }
         catch (Exception e) { Tracker.LogError("ModifyDamage", e); }
     }
 }

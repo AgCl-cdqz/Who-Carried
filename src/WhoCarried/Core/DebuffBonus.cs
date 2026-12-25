@@ -5,8 +5,19 @@ public static class DebuffBonus
     public static int HpLoss(decimal amount, int block, int hpCap) =>
         hpCap <= 0 ? 0 : Math.Min((int)Math.Max(amount - block, 0m), hpCap);
 
+    public static int HpLossWithPre(decimal amount, int preHp, int block, int hpCap)
+    {
+        if (amount <= 0m) return 0;
+        if (preHp <= 0) return HpLoss(amount, block, hpCap);
+        int preLoss = Math.Min(preHp, (int)amount);
+        return preLoss + HpLoss(Math.Max(0m, amount - preLoss), block, hpCap);
+    }
+
     public static int HpDifference(decimal more, decimal less, int block, int hpCap) =>
         Math.Max(0, HpLoss(more, block, hpCap) - HpLoss(less, block, hpCap));
+
+    public static int HpDifferenceWithPre(decimal more, decimal less, int preHp, int block, int hpCap) =>
+        Math.Max(0, HpLossWithPre(more, preHp, block, hpCap) - HpLossWithPre(less, preHp, block, hpCap));
 
     public static int Bonus(decimal modifiedAmount, decimal multiplier, int blocked, int hpRemoved) =>
         Bonuses(modifiedAmount, new[] { multiplier }, blocked, hpRemoved)[0];
@@ -44,11 +55,12 @@ public static class DebuffBonus
 
     public static (int[] Multiplicative, int[] Additive) ExtraCost(decimal modifiedAmount, IReadOnlyList<decimal> multipliers,
                                                                    IReadOnlyList<decimal> additives, int block, int hpCap,
-                                                                   decimal? uncappedAmount = null, decimal? cap = null)
+                                                                   decimal? uncappedAmount = null, decimal? cap = null,
+                                                                   decimal otherMultiplier = 1m, int preHp = 0)
     {
         var noMult = new int[multipliers.Count];
         var noAdd = new int[additives.Count];
-        if (modifiedAmount <= 0m || hpCap <= 0) return (noMult, noAdd);
+        if (modifiedAmount <= 0m || (hpCap <= 0 && preHp <= 0)) return (noMult, noAdd);
         decimal product = 1m;
         foreach (decimal m in multipliers)
             if (m > 1m) product *= m;
@@ -56,14 +68,14 @@ public static class DebuffBonus
         if (product <= 1m && addSum <= 0m) return (noMult, noAdd);
         decimal preCap = uncappedAmount ?? modifiedAmount;
         decimal withoutMult = product > 1m ? preCap / product : preCap;
-        decimal withoutAll = Math.Max(0m, withoutMult - addSum);
+        decimal withoutAll = Math.Max(0m, withoutMult - addSum * Math.Max(0m, otherMultiplier));
         if (cap is decimal limit)
         {
             withoutMult = Math.Min(withoutMult, limit);
             withoutAll = Math.Min(withoutAll, limit);
         }
-        int totalExtra = HpDifference(modifiedAmount, withoutAll, block, hpCap);
-        int multExtra = Math.Min(totalExtra, HpDifference(modifiedAmount, withoutMult, block, hpCap));
+        int totalExtra = HpDifferenceWithPre(modifiedAmount, withoutAll, preHp, block, hpCap);
+        int multExtra = Math.Min(totalExtra, HpDifferenceWithPre(modifiedAmount, withoutMult, preHp, block, hpCap));
         int addExtra = Math.Max(0, totalExtra - multExtra);
         int[] multShares = SplitIndexed(multExtra, multipliers.Select(m => m > 1m ? (decimal)Math.Log((double)m) : 0m).ToList());
         int[] addShares = SplitIndexed(addExtra, additives.Select(a => Math.Max(0m, a)).ToList());

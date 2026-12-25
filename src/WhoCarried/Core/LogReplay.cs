@@ -76,7 +76,7 @@ public static class LogReplay
     /// reads back as a buff bonus. Worded so the Vulnerable-style "bonus via" pattern never matches it.
     /// </summary>
     public static string BuffBonusLine(string giver, SourceRef buff, int amount, string hitter, string detail) =>
-        $"{giver} +{amount} buff bonus via {buff.Id} ({buff.Label}) on {hitter}'s hit ({detail})";
+        $"{giver} +{amount} buff bonus via {(buff.Kind == SourceKind.Power ? buff.Id : $"{buff.Kind}:{buff.Id}")} ({buff.Label}) on {hitter}'s hit ({detail})";
 
     public static string SupportWord(SupportKind kind) => kind.ToString().ToLowerInvariant();
 
@@ -155,7 +155,15 @@ public static class LogReplay
             else if ((m = BuffBonus.Match(line)).Success)
             {
                 if (Who(m.Groups[3].Value) is ulong id)
-                    stats.RecordBuffBonus(id, Power(m.Groups[5].Value, m.Groups[6].Value), Int(m.Groups[4]));
+                {
+                    string rawId = m.Groups[5].Value;
+                    string label = m.Groups[6].Value;
+                    int colon = rawId.IndexOf(':');
+                    SourceRef buffSource = colon > 0 && Enum.TryParse(rawId[..colon], out SourceKind parsedKind)
+                        ? new SourceRef(parsedKind, rawId[(colon + 1)..], label)
+                        : Power(rawId, label);
+                    stats.RecordBuffBonus(id, buffSource, Int(m.Groups[4]));
+                }
             }
             else if ((m = Bonus.Match(line)).Success)
             {

@@ -42,17 +42,21 @@ public sealed class TurnKeptOff<TKey> where TKey : notnull
         _dead.Clear();
     }
 
-    public TurnKept Hit(TKey blocker, TKey victim, int block, int hp, IReadOnlyList<decimal?> sizes, bool unblockable = false)
+    public TurnKept Hit(TKey blocker, TKey victim, int block, int hp, IReadOnlyList<decimal?> sizes, bool unblockable = false,
+                        bool hasPreVictim = false, TKey? preVictim = default, int preHp = 0)
     {
         if (sizes.Count != Versions) throw new ArgumentException("one size per version", nameof(sizes));
         decimal real = sizes[0] ?? throw new ArgumentException("the real hit's size", nameof(sizes));
         int[] blockBehind = Get(_blockBehind, blocker, () => new int[Versions]);
         int[] hpBehind = Get(_hpBehind, victim, () => new int[Versions]);
         bool[] dead = Get(_dead, victim, () => new bool[Versions]);
+        int[]? preHpBehind = hasPreVictim ? Get(_hpBehind, preVictim!, () => new int[Versions]) : null;
+        bool[]? preDead = hasPreVictim ? Get(_dead, preVictim!, () => new bool[Versions]) : null;
 
         var blockBefore = new int[Versions];
         var blockAfter = new int[Versions];
         var hpAfter = new int[Versions];
+        var preHpAfter = hasPreVictim ? new int[Versions] : null;
         var loss = new int[Versions];
         bool counted = true;
         for (int m = 0; m < Versions; m++)
@@ -61,23 +65,39 @@ public sealed class TurnKeptOff<TKey> where TKey : notnull
             int h = dead[m] ? 0 : Math.Max(0, hp - hpBehind[m]);
             if (sizes[m] == null) counted = false;
             decimal size = sizes[m] ?? real;
+            int preLoss = 0;
+            decimal rem = size;
+            if (hasPreVictim)
+            {
+                int ph = preDead![m] ? 0 : Math.Max(0, preHp - preHpBehind![m]);
+                preLoss = Math.Min(ph, (int)Math.Max(0m, size));
+                preHpAfter![m] = ph - preLoss;
+                rem = Math.Max(0m, size - preLoss);
+            }
             blockBefore[m] = unblockable ? 0 : b;
             if (dead[m])
             {
                 blockAfter[m] = b;
                 hpAfter[m] = 0;
+                loss[m] = preLoss;
                 continue;
             }
-            decimal blocked = unblockable ? 0m : Math.Min(b, size);
+            decimal blocked = unblockable ? 0m : Math.Min(b, rem);
             blockAfter[m] = b - (int)blocked;
-            loss[m] = Math.Min(h, (int)(size - blocked));
-            hpAfter[m] = h - loss[m];
+            int victimLoss = Math.Min(h, (int)(rem - blocked));
+            loss[m] = preLoss + victimLoss;
+            hpAfter[m] = h - victimLoss;
         }
         for (int m = 1; m < Versions; m++)
         {
             blockBehind[m] = blockAfter[0] - blockAfter[m];
             hpBehind[m] = hpAfter[0] - hpAfter[m];
             if (hpAfter[m] == 0) dead[m] = true;
+            if (hasPreVictim)
+            {
+                preHpBehind![m] = preHpAfter![0] - preHpAfter[m];
+                if (preHpAfter[m] == 0) preDead![m] = true;
+            }
         }
 
         var credit = new int[Kinds.Length];
