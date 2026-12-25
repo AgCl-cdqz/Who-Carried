@@ -264,4 +264,74 @@ public static class CustomAttributionTests
         Check.Equal(0, PoisonBonus.Credits(0, triggerA, accelA, soloShares).Count, "solo base tick gives 0 bonus");
         Check.Equal(0, PoisonBonus.Credits(1, triggerA, accelA, soloShares).Count, "solo extra tick gives 0 bonus");
     }
+
+    [Test]
+    public static void ExtraCostRespectsOtherMultipliersLikeWeak()
+    {
+        var (multWeakOnly, addWeakOnly) = DebuffBonus.ExtraCost(10.5m, Array.Empty<decimal>(), new[] { 4m },
+            block: 0, hpCap: 50, otherMultiplier: 0.75m);
+        Check.Equal(3, addWeakOnly[0], "(10+4)*0.75=10.5 vs 10*0.75=7.5 costs 3 HP not 4");
+
+        var (multBoth, addBoth) = DebuffBonus.ExtraCost(15.75m, new[] { 1.5m }, new[] { 4m },
+            block: 0, hpCap: 50, otherMultiplier: 0.75m);
+        Check.Equal(5, multBoth[0], "Vulnerable marginal cost 15 - 10 = 5");
+        Check.Equal(3, addBoth[0], "Tainted remaining joint cost 8 - 5 = 3");
+        Check.Equal(8, multBoth[0] + addBoth[0], "total joint cost equals 15 - 7 = 8");
+    }
+
+    [Test]
+    public static void WuppyPreBlockRedirectCarriesOverkillToOwnerBlockAndHp()
+    {
+        var tracker = new TurnKeptOff<int>();
+        decimal?[] sizes = HitSizes.FromFigures(15m, new[] { 0.75m }, 0m, 0.75m, Array.Empty<decimal>());
+        TurnKept kept = tracker.Hit(blocker: 1, victim: 1, block: 0, hp: 50, sizes,
+            unblockable: false, hasPreVictim: true, preVictim: 99, preHp: 10);
+        Check.Equal(5, kept.Weak, "Wuppy takes 10, Weak saves 5 overflow HP on owner");
+
+        var blockedTracker = new TurnKeptOff<int>();
+        TurnKept first = blockedTracker.Hit(blocker: 1, victim: 1, block: 10, hp: 50, sizes,
+            unblockable: false, hasPreVictim: true, preVictim: 99, preHp: 10);
+        Check.Equal(0, first.Weak, "owner block absorbs overflow in both real and what-if");
+        decimal?[] secondSizes = HitSizes.FromFigures(10m, Array.Empty<decimal>(), 0m, 1m, Array.Empty<decimal>());
+        TurnKept second = blockedTracker.Hit(blocker: 1, victim: 1, block: 5, hp: 50, secondSizes);
+        Check.Equal(5, second.Weak, "5 saved owner block from Wuppy overflow carries into next hit");
+
+        var (multPre, _) = DebuffBonus.ExtraCost(21m, new[] { 1.5m }, Array.Empty<decimal>(),
+            block: 0, hpCap: 50, preHp: 10);
+        Check.Equal(7, multPre[0], "ExtraCost with Wuppy preHp=10 accounts for full 21 - 14 = 7 HP");
+    }
+
+    [Test]
+    public static void LogReplayPreservesCardSourceKindOnBuffBonusLines()
+    {
+        var outbreak = new SourceRef(SourceKind.Card, "OUTBREAK", "Outbreak");
+        var accelerant = new SourceRef(SourceKind.Power, "ACCELERANT_POWER", "Accelerant");
+        string[] lines =
+        {
+            "Who Carried v2.2.0 - run test-run started 2026-12-26 03:00",
+            "player 1 = Alice (Silent) #33aa55",
+            "player 2 = Bob (Silent) #3366cc",
+            "[F1 A1] fight start: Jaw Worm [monster]",
+            "[F1 A1] " + LogReplay.BuffBonusLine("Alice", outbreak, 88, "Bob", "poison tick #1, 62 hp"),
+            "[F1 A1] " + LogReplay.BuffBonusLine("Alice", accelerant, 57, "Bob", "poison tick #2, 61 hp"),
+            "[F1 A1] fight end",
+        };
+        LogReplay.Result parsed = LogReplay.Parse(lines);
+        PlayerTotals alice = parsed.Stats.Players["1"];
+        Check.Equal(88, alice.BuffBonus[outbreak.Key].Amount, "Card:OUTBREAK round-trips with SourceKind.Card");
+        Check.Equal(SourceKind.Card, alice.BuffBonus[outbreak.Key].Kind, "Outbreak kind stays Card");
+        Check.Equal(57, alice.BuffBonus[accelerant.Key].Amount, "Power:ACCELERANT_POWER round-trips cleanly");
+        Check.Equal(SourceKind.Power, alice.BuffBonus[accelerant.Key].Kind, "Accelerant kind stays Power");
+    }
+
+    [Test]
+    public static void CanonicalPoisonDirectCallerFallsBackToFallbackOwner()
+    {
+        AttributionResult r = Attribution.Resolve(Facts(
+            dealer: null,
+            directCaller: new(Poison, null),
+            fallback: new(Poison, 2)));
+        Check.Equal<ulong?>(2, r.PlayerId, "falls back to live Poison fallback owner");
+        Check.Equal(Poison, r.Source, "keeps Poison source");
+    }
 }
