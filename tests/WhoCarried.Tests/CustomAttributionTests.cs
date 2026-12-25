@@ -157,4 +157,111 @@ public static class CustomAttributionTests
         Check.Equal(0, multCapped[0], "Intangible cap suppresses multiplicative extra cost");
         Check.Equal(0, addCapped[0], "Intangible cap suppresses additive extra cost");
     }
+
+    [Test]
+    public static void AccelerantCreditsTeammateExtraPoisonTicksProportionally()
+    {
+        var accelerant = new SourceRef(SourceKind.Power, "ACCELERANT_POWER", "Accelerant");
+        var pile = new SharedPile();
+        pile.Add(1, 20, 20);
+        pile.Add(2, 30, 50);
+        var accelerants = new (ulong, int, SourceRef)[] { (1, 1, accelerant), (2, 2, accelerant) };
+
+        int directA = 0, directB = 0, bonusA = 0, bonusB = 0;
+        for (int tick = 0; tick < 4; tick++)
+        {
+            int dmg = 50 - tick;
+            IReadOnlyDictionary<ulong, int> shares = pile.Credit(dmg, dmg);
+            directA += shares[1];
+            directB += shares[2];
+            foreach (PoisonBonusEntry entry in PoisonBonus.Credits(tick, null, accelerants, shares))
+            {
+                if (entry.Giver == 1) bonusA += entry.Amount;
+                if (entry.Giver == 2) bonusB += entry.Amount;
+            }
+        }
+        Check.Equal(78, directA, "A direct poison across 4 ticks");
+        Check.Equal(116, directB, "B direct poison across 4 ticks");
+        Check.Equal(29, bonusA, "A Accelerant bonus across 4 ticks");
+        Check.Equal(39, bonusB, "B Accelerant bonus across 4 ticks");
+    }
+
+    [Test]
+    public static void OutbreakPlusAndAccelerantSplitEightPoisonTicksWithoutDoubleCounting()
+    {
+        var accelerant = new SourceRef(SourceKind.Power, "ACCELERANT_POWER", "Accelerant");
+        var outbreak = new SourceRef(SourceKind.Card, "OUTBREAK", "Outbreak");
+        var pile = new SharedPile();
+        pile.Add(1, 20, 20);
+        pile.Add(2, 30, 50);
+        pile.Add(1, 12, 62);
+        var accelerants = new (ulong, int, SourceRef)[] { (1, 1, accelerant), (2, 2, accelerant) };
+        var trigger = new SourceCandidate(outbreak, 1);
+
+        int directA = 0, directB = 0;
+        int bonusAOutbreak = 0, bonusAAccel = 0, bonusBAccel = 0;
+        int stacks = 62;
+
+        for (int tick = 0; tick < 4; tick++, stacks--)
+        {
+            IReadOnlyDictionary<ulong, int> shares = pile.Credit(stacks, stacks);
+            directA += shares[1];
+            directB += shares[2];
+            foreach (PoisonBonusEntry entry in PoisonBonus.Credits(tick, trigger, accelerants, shares))
+            {
+                if (entry.Giver == 1 && entry.Source == outbreak) bonusAOutbreak += entry.Amount;
+                else if (entry.Giver == 1 && entry.Source == accelerant) bonusAAccel += entry.Amount;
+                else if (entry.Giver == 2 && entry.Source == accelerant) bonusBAccel += entry.Amount;
+            }
+        }
+
+        Check.Equal(124, directA, "Outbreak 4 ticks A direct");
+        Check.Equal(118, directB, "Outbreak 4 ticks B direct");
+        Check.Equal(88, bonusAOutbreak, "Outbreak 4 ticks A Outbreak bonus");
+        Check.Equal(30, bonusAAccel, "Outbreak 4 ticks A Accelerant bonus");
+        Check.Equal(62, bonusBAccel, "Outbreak 4 ticks B Accelerant bonus");
+
+        for (int tick = 0; tick < 4; tick++, stacks--)
+        {
+            IReadOnlyDictionary<ulong, int> shares = pile.Credit(stacks, stacks);
+            directA += shares[1];
+            directB += shares[2];
+            foreach (PoisonBonusEntry entry in PoisonBonus.Credits(tick, null, accelerants, shares))
+            {
+                if (entry.Giver == 1 && entry.Source == accelerant) bonusAAccel += entry.Amount;
+                else if (entry.Giver == 2 && entry.Source == accelerant) bonusBAccel += entry.Amount;
+            }
+        }
+
+        Check.Equal(240, directA, "Total 8 ticks A direct");
+        Check.Equal(228, directB, "Total 8 ticks B direct");
+        Check.Equal(88, bonusAOutbreak, "Total 8 ticks A Outbreak bonus");
+        Check.Equal(57, bonusAAccel, "Total 8 ticks A Accelerant bonus");
+        Check.Equal(119, bonusBAccel, "Total 8 ticks B Accelerant bonus");
+    }
+
+    [Test]
+    public static void PoisonTriggerBonusHandlesThreePlayersAndSoloSelfTrigger()
+    {
+        var accelerant = new SourceRef(SourceKind.Power, "ACCELERANT_POWER", "Accelerant");
+        var outbreak = new SourceRef(SourceKind.Card, "OUTBREAK", "Outbreak");
+        var shares = new Dictionary<ulong, int> { [2] = 30 };
+        var triggerA = new SourceCandidate(outbreak, 1);
+        var accelC = new (ulong, int, SourceRef)[] { (3, 2, accelerant) };
+
+        IReadOnlyList<PoisonBonusEntry> baseTick = PoisonBonus.Credits(0, triggerA, accelC, shares);
+        Check.Equal(1, baseTick.Count, "base tick credits Outbreak player A");
+        Check.Equal(1UL, baseTick[0].Giver, "A gets base tick");
+        Check.Equal(30, baseTick[0].Amount, "full 30 on base tick");
+
+        IReadOnlyList<PoisonBonusEntry> extraTick = PoisonBonus.Credits(1, triggerA, accelC, shares);
+        Check.Equal(1, extraTick.Count, "extra tick credits Accelerant player C without double counting");
+        Check.Equal(3UL, extraTick[0].Giver, "C gets extra tick");
+        Check.Equal(30, extraTick[0].Amount, "full 30 on extra tick");
+
+        var soloShares = new Dictionary<ulong, int> { [1] = 30 };
+        var accelA = new (ulong, int, SourceRef)[] { (1, 1, accelerant) };
+        Check.Equal(0, PoisonBonus.Credits(0, triggerA, accelA, soloShares).Count, "solo base tick gives 0 bonus");
+        Check.Equal(0, PoisonBonus.Credits(1, triggerA, accelA, soloShares).Count, "solo extra tick gives 0 bonus");
+    }
 }
