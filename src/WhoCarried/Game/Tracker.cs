@@ -173,8 +173,10 @@ internal static class Tracker
                 RecordHit(who.PlayerId, who.Source, facts.HpRemoved, facts.Blocked + absorbed, target, dealer, context);
             }
             (int debuffClaimed, decimal creditedDebuffMult) = boosted != null ? CreditDebuffBonus(boosted, facts, who.PlayerId) : (0, 1m);
-            if (gifted != null && ReferenceEquals(gifted.Dealer, dealer))
-                CreditStrengthGift(gifted, creditedDebuffMult, debuffClaimed, facts, who.PlayerId);
+            int strengthClaimed = gifted != null && ReferenceEquals(gifted.Dealer, dealer)
+                ? CreditStrengthGift(gifted, creditedDebuffMult, debuffClaimed, facts, who.PlayerId)
+                : 0;
+            CreditExtraPlay(cardSource, facts, debuffClaimed + strengthClaimed, who.PlayerId);
         }
         else if (facts.TargetPlayerId is ulong targetPlayer)
         {
@@ -585,22 +587,77 @@ internal static class Tracker
         catch (Exception) { return 1m; }
     }
 
-    private static void CreditStrengthGift(GiftedHit hit, decimal debuffs, int debuffClaimed, DamageFacts facts,
-                                           ulong? hitter)
+    private static int CreditStrengthGift(GiftedHit hit, decimal debuffs, int debuffClaimed, DamageFacts facts,
+                                          ulong? hitter)
     {
         decimal multiplier = debuffs > 0m ? hit.Multiplier / debuffs : hit.Multiplier;
         decimal total = hit.Gifts.Sum(g => g.Amount);
         int bonus = StrengthGift.BonusBesideDebuffs(hit.Amount, total, multiplier, debuffs, debuffClaimed, facts.Blocked,
             facts.HpRemoved, hit.UncappedAmount, hit.Cap);
         int[] shares = DebuffBonus.SplitIndexed(bonus, hit.Gifts.Select(g => g.Amount).ToList());
+        int claimed = 0;
         for (int i = 0; i < hit.Gifts.Count; i++)
         {
             ulong giver = hit.Gifts[i].Giver;
             if (shares[i] <= 0 || giver == hitter) continue;
             SourceRef source = hit.Gifts[i].Source;
             _stats.RecordBuffBonus(giver, source, shares[i]);
+            claimed += shares[i];
             _log?.Write($"{Where} " + LogReplay.BuffBonusLine(NameOf(giver), source, shares[i], NameOf(hitter),
                 $"+{hit.Gifts[i].Amount:0.##} {source.Label}, x{multiplier:0.##}, {facts.HpRemoved} hp"));
+        }
+        return claimed;
+    }
+
+    public static void OnCardPlayCountModified(CardModel card, Creature? target, int originalPlayCount, int finalPlayCount,
+                                               List<AbstractModel>? modifyingModels)
+    {
+        Fight.Now.ExtraPlays.Remove(card);
+        if (finalPlayCount <= originalPlayCount || modifyingModels == null || modifyingModels.Count == 0) return;
+        ulong? cardOwner = GameCompat.CardOwner(card)?.NetId;
+        var givers = new List<ExtraPlayGiver>();
+        int teammatePlays = 0;
+        foreach (AbstractModel model in modifyingModels)
+        {
+            if (model is not PowerModel power) continue;
+            ulong? giver = FactsExtractor.PlayerIdOf(power.Applier) ?? FactsExtractor.PlayerIdOf(power.Owner);
+            if (giver is not ulong id || id == cardOwner) continue;
+            int added;
+            try { added = power.ModifyCardPlayCount(card, target, 1) - 1; }
+            catch (Exception) { continue; }
+            if (added <= 0) continue;
+            teammatePlays += added;
+            givers.Add(new ExtraPlayGiver(id, DebuffRef(power), power.Type == PowerType.Debuff, added));
+        }
+        if (givers.Count == 0) return;
+        int basePlays = Math.Max(1, finalPlayCount - teammatePlays);
+        Fight.Now.ExtraPlays[card] = new ExtraPlayCredit(basePlays, givers);
+    }
+
+    private static void CreditExtraPlay(CardModel? cardSource, DamageFacts facts, int alreadyClaimed, ulong? hitter)
+    {
+        if (cardSource == null || facts.HpRemoved <= 0) return;
+        if (!Fight.Now.ExtraPlays.TryGetValue(cardSource, out ExtraPlayCredit? credit)) return;
+        if (cardSource.CurrentPlayIndex < credit.BasePlays) return;
+        int remaining = Math.Max(0, facts.HpRemoved - alreadyClaimed);
+        if (remaining <= 0) return;
+        int[] shares = DebuffBonus.SplitIndexed(remaining, credit.Givers.Select(g => g.Weight).ToList());
+        for (int i = 0; i < credit.Givers.Count; i++)
+        {
+            ExtraPlayGiver entry = credit.Givers[i];
+            if (shares[i] <= 0 || entry.Giver == hitter) continue;
+            if (entry.IsDebuff)
+            {
+                _stats.RecordDebuffBonus(entry.Giver, entry.Source, shares[i]);
+                _log?.Write($"{Where} {NameOf(entry.Giver)} +{shares[i]} bonus via {entry.Source.Id} ({entry.Source.Label}) " +
+                            $"on {NameOf(hitter)}'s hit (extra play, {facts.HpRemoved} hp)");
+            }
+            else
+            {
+                _stats.RecordBuffBonus(entry.Giver, entry.Source, shares[i]);
+                _log?.Write($"{Where} " + LogReplay.BuffBonusLine(NameOf(entry.Giver), entry.Source, shares[i], NameOf(hitter),
+                    $"extra play, {facts.HpRemoved} hp"));
+            }
         }
     }
 

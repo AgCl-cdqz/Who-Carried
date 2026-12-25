@@ -24,6 +24,7 @@ public static class ModEntry
         typeof(BeforeDamageReceivedPatch),
         typeof(ModifyDamagePatch),
         typeof(ModifyHpLostPatch),
+        typeof(ModifyCardPlayCountPatch),
         typeof(BeforeBlockGainedPatch),
         typeof(AfterBlockGainedPatch),
         typeof(LoseBlockPatch),

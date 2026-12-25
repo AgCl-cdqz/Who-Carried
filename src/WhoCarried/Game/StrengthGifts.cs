@@ -73,6 +73,10 @@ internal static class StrengthGifts
     }
 }
 
+internal sealed record ExtraPlayGiver(ulong Giver, SourceRef Source, bool IsDebuff, decimal Weight);
+
+internal sealed record ExtraPlayCredit(int BasePlays, IReadOnlyList<ExtraPlayGiver> Givers);
+
 internal sealed record AdditiveGift(ulong Giver, SourceRef Source, decimal Amount);
 
 internal sealed record GiftedHit(Creature Dealer, decimal Amount, IReadOnlyList<AdditiveGift> Gifts,

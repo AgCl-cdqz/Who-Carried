@@ -75,6 +75,16 @@ internal static class ModifyHpLostPatch
     }
 }
 
+[HarmonyPatch(typeof(Hook), nameof(Hook.ModifyCardPlayCount))]
+internal static class ModifyCardPlayCountPatch
+{
+    private static void Postfix(CardModel card, int playCount, Creature? target, int __result, List<AbstractModel>? modifyingModels)
+    {
+        try { Tracker.OnCardPlayCountModified(card, target, playCount, __result, modifyingModels); }
+        catch (Exception e) { Tracker.LogError("ModifyCardPlayCount", e); }
+    }
+}
+
 [HarmonyPatch(typeof(Hook), nameof(Hook.BeforeBlockGained))]
 internal static class BeforeBlockGainedPatch
 {

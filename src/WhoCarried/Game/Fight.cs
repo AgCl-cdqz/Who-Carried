@@ -18,6 +18,8 @@ internal sealed class Fight
 
     public Dictionary<Creature, GiftedHit> GiftedHits { get; } = new(ReferenceEqualityComparer.Instance);
 
+    public Dictionary<CardModel, ExtraPlayCredit> ExtraPlays { get; } = new(ReferenceEqualityComparer.Instance);
+
     public Dictionary<Creature, DebuffBonusTracker.Calc> Calcs { get; } = new(ReferenceEqualityComparer.Instance);
 
     public TurnKeptOff<Creature> KeptOff { get; } = new(ReferenceEqualityComparer.Instance);
