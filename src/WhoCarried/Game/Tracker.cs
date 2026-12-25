@@ -885,6 +885,11 @@ internal static class Tracker
         int cut = HpCut.Amount(creature.CurrentHp, amount);
         if (cut <= 0) return;
         SourceCandidate? by = EffectSources.Running is AbstractModel running ? FactsExtractor.Candidate(running) : null;
+        if (by?.OwnerId == null && SelfFire.Caller() is CardModel callerCard &&
+            GameCompat.RunningCardContext() is PlayerChoiceContext cardContext &&
+            FactsExtractor.StackTop(cardContext) is { OwnerId: not null } playing &&
+            playing.Source.Id == callerCard.Id.Entry)
+            by = playing;
         if (by?.OwnerId == null && SelfFire.Caller() is RelicModel kind && _run != null)
         {
             List<RelicModel> held = _run.Players.SelectMany(p => p.Relics).Where(r => r.GetType() == kind.GetType()).ToList();
@@ -893,6 +898,12 @@ internal static class Tracker
         if (by?.OwnerId is not ulong player)
         {
             _log?.Write($"{Where} {Describe(creature)} hp set {creature.CurrentHp} -> {amount}, no player behind it");
+            return;
+        }
+        if (amount <= 0m)
+        {
+            RecordKill(player, by.Source, cut, creature, "direct kill");
+            Touch();
             return;
         }
         _stats.RecordHpCut(player, by.Source, cut);
