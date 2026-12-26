@@ -363,4 +363,48 @@ public static class CustomAttributionTests
         Check.Equal(6, comboStrength, "Strength share in full combo");
         Check.Equal(41, comboBonuses[0] + comboBonuses[1] + comboStrength, "exact 56 - 15 = 41 total teammate bonus");
     }
+
+    [Test]
+    public static void BlockGiftHandlesMultiHitCardsFrailAndNoBlock()
+    {
+        Check.Equal(6, BlockGift.Bonus(11m, 6m, 1m, 11), "plain Defend + Fade gives 6 extra block");
+        Check.Equal(5, BlockGift.Bonus(8.25m, 6m, 0.75m, 8), "Frail Defend + Fade gives 8 - 3 = 5 extra block");
+        Check.Equal(0, BlockGift.Bonus(0m, 6m, 0m, 0), "NoBlock gives 0 extra block");
+
+        var ties = new TieTurnsByKey<(ulong, string)>();
+        var gifts = new ((ulong, string), decimal)[] { ((1UL, "DEXTERITY_POWER"), 6m), ((3UL, "STRETCH_POWER"), 6m) };
+        int totalA = 0, totalC = 0;
+        for (int hit = 0; hit < 2; hit++)
+        {
+            int extra = BlockGift.Bonus(12m, 12m, 0.75m, 12);
+            Check.Equal(9, extra, $"multi-hit block hit {hit + 1} extra under Frail");
+            int[] split = ties.Split(extra, gifts);
+            totalA += split[0];
+            totalC += split[1];
+        }
+        Check.Equal(9, totalA, "Fade giver gets exact 9 across 2-hit Frail block card");
+        Check.Equal(9, totalC, "Stretch giver gets exact 9 across 2-hit Frail block card");
+    }
+
+    [Test]
+    public static void AssistPileTracksConcoctPoisonDilutionAndDecay()
+    {
+        var pile = new AssistPile();
+        pile.Add(1UL, 3, 3);
+        IReadOnlyDictionary<ulong, int> first = pile.Credit(3, 3);
+        Check.Equal(3, first[1UL], "pure Concoct poison credits full 3");
+
+        pile.Add(null, 5, 7);
+        IReadOnlyDictionary<ulong, int> diluted = pile.Credit(7, 7);
+        Check.Equal(2, diluted[1UL], "diluted 2/7 Concoct poison credits 2 not 7");
+
+        IReadOnlyDictionary<ulong, int> decayed = pile.Credit(6, 6);
+        Check.Equal(2, decayed[1UL], "decayed 6 * 2/7 = 1.71 rounds to 2");
+
+        var twoGivers = new AssistPile();
+        twoGivers.Add(new (ulong?, int)[] { (1UL, 3), (3UL, 3) }, 6);
+        IReadOnlyDictionary<ulong, int> split = twoGivers.Credit(6, 6);
+        Check.Equal(3, split[1UL], "first Concoct giver gets 3");
+        Check.Equal(3, split[3UL], "second Concoct giver gets 3");
+    }
 }
