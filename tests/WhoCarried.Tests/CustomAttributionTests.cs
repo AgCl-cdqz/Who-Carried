@@ -334,4 +334,33 @@ public static class CustomAttributionTests
         Check.Equal<ulong?>(2, r.PlayerId, "falls back to live Poison fallback owner");
         Check.Equal(Poison, r.Source, "keeps Poison source");
     }
+
+    [Test]
+    public static void EffectiveMultiplierPreservesCrossTermsForDebilitateKnockdownFlankingAndStrength()
+    {
+        decimal debilOnly = DebuffBonus.EffectiveMultiplier(2.0m, 0.5m);
+        Check.Equal(2.0m / 1.5m, debilOnly, "self Vulnerable + teammate Debilitate leaves 1.5x self mult");
+
+        int[] debilBonus = DebuffBonus.Bonuses(28m, new[] { debilOnly }, blocked: 0, hpRemoved: 28);
+        Check.Equal(7, debilBonus[0], "teammate Debilitate gets 7 out of 28");
+        int strengthBonus = StrengthGift.BonusBesideDebuffs(28m, 4m, 2.0m / debilOnly, debilOnly, debilBonus[0],
+            blocked: 0, hpRemoved: 28);
+        Check.Equal(6, strengthBonus, "teammate +4 Strength retains self-Vulnerable 1.5x cross-term = 6");
+
+        decimal selfVulnAndDebil = DebuffBonus.EffectiveMultiplier(2.0m, 0m);
+        Check.Equal(1m, selfVulnAndDebil, "100% self-applied Vulnerable+Debilitate has 1x teammate multiplier");
+        int[] knockFlank = DebuffBonus.Bonuses(80m, new[] { selfVulnAndDebil, 2.0m, 2.0m }, blocked: 0, hpRemoved: 80);
+        Check.Equal(0, knockFlank[0], "self Vulnerable+Debilitate claims 0");
+        Check.Equal(30, knockFlank[1], "Knockdown gets full 30 out of 60 teammate bonus");
+        Check.Equal(30, knockFlank[2], "Flanking gets full 30 out of 60 teammate bonus");
+
+        decimal comboDebuffs = debilOnly * 2.0m;
+        int[] comboBonuses = DebuffBonus.Bonuses(56m, new[] { debilOnly, 2.0m }, blocked: 0, hpRemoved: 56);
+        int comboStrength = StrengthGift.BonusBesideDebuffs(56m, 4m, 4.0m / comboDebuffs, comboDebuffs,
+            comboBonuses[0] + comboBonuses[1], blocked: 0, hpRemoved: 56);
+        Check.Equal(10, comboBonuses[0], "Debilitate share in full combo");
+        Check.Equal(25, comboBonuses[1], "Knockdown share in full combo");
+        Check.Equal(6, comboStrength, "Strength share in full combo");
+        Check.Equal(41, comboBonuses[0] + comboBonuses[1] + comboStrength, "exact 56 - 15 = 41 total teammate bonus");
+    }
 }
