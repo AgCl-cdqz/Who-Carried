@@ -19,6 +19,14 @@ public static class DebuffBonus
     public static int HpDifferenceWithPre(decimal more, decimal less, int preHp, int block, int hpCap) =>
         Math.Max(0, HpLossWithPre(more, preHp, block, hpCap) - HpLossWithPre(less, preHp, block, hpCap));
 
+    public static decimal EffectiveMultiplier(decimal multiplier, decimal teammateShare)
+    {
+        if (multiplier <= 1m || teammateShare <= 0m) return 1m;
+        if (teammateShare >= 1m) return multiplier;
+        decimal selfMult = 1m + (multiplier - 1m) * (1m - teammateShare);
+        return selfMult > 0m ? multiplier / selfMult : multiplier;
+    }
+
     public static int Bonus(decimal modifiedAmount, decimal multiplier, int blocked, int hpRemoved) =>
         Bonuses(modifiedAmount, new[] { multiplier }, blocked, hpRemoved)[0];
 

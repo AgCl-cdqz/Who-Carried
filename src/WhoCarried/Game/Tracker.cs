@@ -658,17 +658,31 @@ internal static class Tracker
 
     private static (int Claimed, decimal Multiplier) CreditDebuffBonus(DebuffBonusTracker.PendingHit hit, DamageFacts facts, ulong? hitter)
     {
-        int[] bonuses = DebuffBonus.Bonuses(hit.Amount, hit.Amplifiers.Select(a => a.Multiplier).ToList(), facts.Blocked,
-            facts.HpRemoved, hit.UncappedAmount, hit.Cap);
+        var teamEntries = new List<(PowerModel Power, ulong Player, decimal Weight)>[hit.Amplifiers.Count];
+        var teamShares = new decimal[hit.Amplifiers.Count];
+        var effectiveMults = new decimal[hit.Amplifiers.Count];
+        for (int i = 0; i < hit.Amplifiers.Count; i++)
+        {
+            DebuffBonusTracker.Amplifier amp = hit.Amplifiers[i];
+            (List<(PowerModel Power, ulong Player, decimal Weight)> entries, decimal share) = TeammatePartWeights(amp, hitter);
+            teamEntries[i] = entries;
+            teamShares[i] = share;
+            effectiveMults[i] = DebuffBonus.EffectiveMultiplier(amp.Multiplier, share);
+        }
+        int[] bonuses = DebuffBonus.Bonuses(hit.Amount, effectiveMults, facts.Blocked, facts.HpRemoved,
+            hit.UncappedAmount, hit.Cap);
         int claimed = 0;
         decimal claimedMultiplier = 1m;
         for (int i = 0; i < hit.Amplifiers.Count; i++)
         {
             DebuffBonusTracker.Amplifier amp = hit.Amplifiers[i];
             int bonus = bonuses[i];
-            if (bonus <= 0) continue;
+            if (bonus <= 0 || teamEntries[i].Count == 0) continue;
             int ampClaimed = 0;
-            foreach ((PowerModel power, ulong player, int share) in PartShares(amp, bonus))
+            IEnumerable<(PowerModel Power, ulong Player, int Share)> awards = amp.Parts == null && teamShares[i] >= 1m
+                ? DebuffBonusTracker.Share(amp.Power, bonus).Select(kv => (amp.Power, kv.Key, kv.Value))
+                : SplitTeammateEntries(teamEntries[i], bonus);
+            foreach ((PowerModel power, ulong player, int share) in awards)
             {
                 if (share <= 0 || player == hitter) continue;
                 SourceRef debuff = DebuffRef(power);
@@ -680,10 +694,56 @@ internal static class Tracker
             if (ampClaimed > 0)
             {
                 claimed += ampClaimed;
-                claimedMultiplier *= amp.Multiplier;
+                claimedMultiplier *= effectiveMults[i];
             }
         }
         return (claimed, claimedMultiplier);
+    }
+
+    private static (List<(PowerModel Power, ulong Player, decimal Weight)> Entries, decimal TeammateShare) TeammatePartWeights(
+        DebuffBonusTracker.Amplifier amp, ulong? hitter)
+    {
+        var entries = new List<(PowerModel, ulong, decimal)>();
+        if (amp.Parts == null)
+        {
+            IReadOnlyList<(ulong Player, int Weight)> weights = DebuffBonusTracker.Weights(amp.Power);
+            decimal total = weights.Sum(w => Math.Max(0, w.Weight));
+            if (total <= 0m) return (entries, 0m);
+            decimal team = 0m;
+            foreach ((ulong player, int weight) in weights)
+            {
+                if (weight <= 0 || player == hitter) continue;
+                entries.Add((amp.Power, player, weight));
+                team += weight;
+            }
+            return (entries, team / total);
+        }
+        decimal totalParts = amp.Parts.Sum(p => Math.Max(0m, p.Weight));
+        if (totalParts <= 0m) return (entries, 0m);
+        decimal teamParts = 0m;
+        foreach ((PowerModel? power, decimal partWeight) in amp.Parts)
+        {
+            if (power == null || partWeight <= 0m) continue;
+            IReadOnlyList<(ulong Player, int Weight)> weights = DebuffBonusTracker.Weights(power);
+            decimal total = weights.Sum(w => Math.Max(0, w.Weight));
+            if (total <= 0m) continue;
+            foreach ((ulong player, int weight) in weights)
+            {
+                if (weight <= 0 || player == hitter) continue;
+                decimal w = partWeight * weight / total;
+                entries.Add((power, player, w));
+                teamParts += w;
+            }
+        }
+        return (entries, teamParts / totalParts);
+    }
+
+    private static IEnumerable<(PowerModel Power, ulong Player, int Share)> SplitTeammateEntries(
+        IReadOnlyList<(PowerModel Power, ulong Player, decimal Weight)> entries, int bonus)
+    {
+        int[] shares = DebuffBonus.SplitIndexed(bonus, entries.Select(e => e.Weight).ToList());
+        for (int i = 0; i < entries.Count; i++)
+            if (shares[i] > 0) yield return (entries[i].Power, entries[i].Player, shares[i]);
     }
 
     private static SourceRef StrengthGiven => new(SourceKind.Power, "STRENGTH_POWER",
