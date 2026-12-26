@@ -20,6 +20,7 @@ internal static class DebuffBonusTracker
 
     private static readonly ConditionalWeakTable<PowerModel, StackLedger> Stacks = new();
     private static readonly ConditionalWeakTable<PowerModel, SharedPile> Piles = new();
+    private static readonly ConditionalWeakTable<PowerModel, AssistPile> ConcoctPiles = new();
 
     private static bool IsSharedPile(PowerModel power) => power is PoisonPower or DoomPower;
 
@@ -229,6 +230,20 @@ internal static class DebuffBonusTracker
         IReadOnlyDictionary<ulong, int> credits = Piles.GetOrCreateValue(power).Credit(power.Amount, damage);
         return credits.Count > 0 ? credits : null;
     }
+
+    public static void RecordConcoctPoison(PoisonPower poison, IReadOnlyList<(ulong? Giver, int Stacks)> parts) =>
+        ConcoctPiles.GetOrCreateValue(poison).Add(parts, poison.Amount);
+
+    public static void RecordNonConcoctPoison(PoisonPower poison, int stacks)
+    {
+        if (stacks > 0 && ConcoctPiles.TryGetValue(poison, out AssistPile? pile))
+            pile.Add(null, stacks, poison.Amount);
+    }
+
+    public static IReadOnlyDictionary<ulong, int>? CreditConcoctPoison(PoisonPower poison, int damage) =>
+        damage > 0 && ConcoctPiles.TryGetValue(poison, out AssistPile? pile)
+            ? pile.Credit(poison.Amount, damage)
+            : null;
 
     public static IReadOnlyList<(ulong Player, int Weight)> Weights(PowerModel power)
     {

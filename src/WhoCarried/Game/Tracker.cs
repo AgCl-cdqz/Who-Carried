@@ -173,7 +173,8 @@ internal static class Tracker
             {
                 foreach ((ulong player, int hp) in shares) RecordHit(player, who.Source, hp, 0, target, dealer, context);
                 if (absorbed > 0) _stats.RecordDamage(who.PlayerId, who.Source, 0, absorbed);
-                if (poisonTrigger != null) CreditPoisonTrigger(poisonTrigger, poisonTickIndex, shares, facts.HpRemoved);
+                int triggerClaimed = poisonTrigger != null ? CreditPoisonTrigger(poisonTrigger, poisonTickIndex, shares, facts.HpRemoved) : 0;
+                CreditConcoctPoison(poisonTick, facts.HpRemoved, triggerClaimed, who.PlayerId);
             }
             else
             {
@@ -295,15 +296,72 @@ internal static class Tracker
         return state.TickIndex++;
     }
 
-    private static void CreditPoisonTrigger(PoisonTriggerState state, int tickIndex,
-                                            IReadOnlyDictionary<ulong, int> poisonShares, int totalHp)
+    private static int CreditPoisonTrigger(PoisonTriggerState state, int tickIndex,
+                                           IReadOnlyDictionary<ulong, int> poisonShares, int totalHp)
     {
         IReadOnlyList<PoisonBonusEntry> credits = PoisonBonus.Credits(tickIndex, state.TriggerSource, state.Accelerants, poisonShares);
+        int claimed = 0;
         foreach (PoisonBonusEntry entry in credits)
         {
             _stats.RecordBuffBonus(entry.Giver, entry.Source, entry.Amount);
+            claimed += entry.Amount;
             _log?.Write($"{Where} " + LogReplay.BuffBonusLine(NameOf(entry.Giver), entry.Source, entry.Amount,
                 NameOf(entry.PoisonOwner), $"poison tick #{tickIndex + 1}, {totalHp} hp"));
+        }
+        return claimed;
+    }
+
+    private static SourceRef ConcoctSource => new(SourceKind.Power, "CONCOCT_POWER",
+        GameText.Native("powers", "CONCOCT_POWER.title", "Concoct"));
+
+    private static void CreditConcoctPoison(PoisonPower poison, int totalHp, int alreadyClaimed, ulong? primaryOwner)
+    {
+        int available = Math.Max(0, totalHp - alreadyClaimed);
+        if (available <= 0 || DebuffBonusTracker.CreditConcoctPoison(poison, available) is not { Count: > 0 } credits) return;
+        SourceRef source = ConcoctSource;
+        foreach ((ulong giver, int amount) in credits)
+        {
+            if (amount <= 0) continue;
+            _stats.RecordBuffBonus(giver, source, amount);
+            _log?.Write($"{Where} " + LogReplay.BuffBonusLine(NameOf(giver), source, amount,
+                NameOf(primaryOwner), $"concoct poison, {totalHp} hp"));
+        }
+    }
+
+    private static void RecordConcoctOnPoison(PoisonPower poison, int stacks, ulong? applierPlayer)
+    {
+        if (SupportSources.Running is ConcoctPower concoct)
+        {
+            ulong? holder = FactsExtractor.PlayerIdOf(concoct.Owner) ?? applierPlayer;
+            var parts = new List<(ulong? Giver, int Stacks)>();
+            if (DebuffBonusTracker.BuffStacksOn(concoct) is var (players, total) && total > 0 && players.Count > 0)
+            {
+                var weights = new List<(ulong? Giver, decimal Weight)>();
+                int known = 0;
+                foreach ((ulong player, int weight) in players)
+                {
+                    if (weight <= 0) continue;
+                    known += weight;
+                    weights.Add((player == holder ? null : player, weight));
+                }
+                if (total > known) weights.Add((null, total - known));
+                int[] split = DebuffBonus.SplitIndexed(stacks, weights.Select(w => w.Weight).ToList());
+                for (int i = 0; i < weights.Count; i++)
+                    if (split[i] > 0) parts.Add((weights[i].Giver, split[i]));
+            }
+            else if (FactsExtractor.PlayerIdOf(concoct.Applier) is ulong giver && giver != holder)
+            {
+                parts.Add((giver, stacks));
+            }
+            else
+            {
+                parts.Add((null, stacks));
+            }
+            DebuffBonusTracker.RecordConcoctPoison(poison, parts);
+        }
+        else
+        {
+            DebuffBonusTracker.RecordNonConcoctPoison(poison, stacks);
         }
     }
 
@@ -1050,6 +1108,7 @@ internal static class Tracker
                 cardSource != null ? FactsExtractor.Candidate(cardSource) : null, FactsExtractor.StackTop(context));
             if (who is ulong player) _stats.RecordDebuffApplied(player, debuff, stacks);
             DebuffBonusTracker.AddStacks(power, who, stacks);
+            if (power is PoisonPower poison) RecordConcoctOnPoison(poison, stacks, applierPlayer);
             string by = who != null ? NameOf(who) : applier != null ? "enemy" : "UNATTRIBUTED";
             _log?.Write($"{Where} {by} applied {stacks} {debuff.Id} ({debuff.Label}) | target {Describe(target)}, " +
                         $"applier {Describe(applier)}, stack [{StackIds(context)}]");
