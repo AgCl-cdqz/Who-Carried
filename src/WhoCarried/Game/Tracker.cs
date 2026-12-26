@@ -941,7 +941,8 @@ internal static class Tracker
     {
         TrackStrengthLoss(power, amount, applier);
         StrengthGifts.OnPowerChanged(power, amount, applier);
-        if (amount > 0 && power.Type == PowerType.Buff && FactsExtractor.PlayerIdOf(power.Owner) is ulong buffed &&
+        if (amount > 0 && power.Type == PowerType.Buff && power is not ITemporaryPower and not InterceptPower &&
+            FactsExtractor.PlayerIdOf(power.Owner) is ulong buffed &&
             FactsExtractor.PlayerIdOf(applier) is ulong buffer)
             Support(buffer, buffed, SupportKind.Buffs, (int)Math.Round(amount), power.Id.Entry);
         if (amount > 0 && power.Type == PowerType.Buff && FactsExtractor.PlayerIdOf(power.Owner) != null)
