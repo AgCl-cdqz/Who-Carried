@@ -9,6 +9,8 @@ internal static class SupportSources
 {
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
+    private static readonly Type[] HookBases = { typeof(AbstractModel), typeof(OrbModel) };
+
     private static readonly HashSet<string> WatchedHooks = new(StringComparer.Ordinal)
     {
         "AfterBlockGained",
@@ -20,6 +22,8 @@ internal static class SupportSources
         "AfterOrbChanneled",
         "AfterDamageReceived",
         "AfterDamageGiven",
+        "Evoke",
+        "Passive",
     };
 
     private static readonly EffectScopes Scopes = new();
@@ -42,8 +46,8 @@ internal static class SupportSources
                 foreach (MethodInfo method in type.GetMethods(Instance))
                 {
                     if (method.IsAbstract || !method.IsVirtual || method.ContainsGenericParameters) continue;
-                    if (method.ReturnType != typeof(Task) || method.DeclaringType == typeof(AbstractModel)) continue;
-                    if (!WatchedHooks.Contains(method.Name) || method.GetBaseDefinition().DeclaringType != typeof(AbstractModel)) continue;
+                    if (!typeof(Task).IsAssignableFrom(method.ReturnType) || HookBases.Contains(method.DeclaringType)) continue;
+                    if (!WatchedHooks.Contains(method.Name) || !HookBases.Contains(method.GetBaseDefinition().DeclaringType)) continue;
                     MethodInfo declared = method.DeclaringType!.GetMethods(Instance | BindingFlags.DeclaredOnly)
                         .Single(m => m.MetadataToken == method.MetadataToken);
                     if (HookPatching.CanWatch(declared)) methods.Add(declared);
@@ -70,5 +74,5 @@ internal static class SupportSources
     private static void Enter(AbstractModel __instance, out EffectScopes.Frame? __state) =>
         __state = Scopes.EnterEffect(__instance);
 
-    private static void Leave(EffectScopes.Frame? __state, Task? __result) => Scopes.LeaveEffect(__state, __result);
+    private static void Leave(EffectScopes.Frame? __state, object? __result) => Scopes.LeaveEffect(__state, __result as Task);
 }
