@@ -16,6 +16,16 @@ internal sealed class Fight
 
     public Dictionary<PowerModel, Dictionary<ulong, int>> TemporaryStrength { get; } = new(ReferenceEqualityComparer.Instance);
 
+    public Dictionary<Creature, Dictionary<ulong, int>> DexterityGiven { get; } = new(ReferenceEqualityComparer.Instance);
+
+    public Dictionary<PowerModel, Dictionary<ulong, int>> TemporaryDexterity { get; } = new(ReferenceEqualityComparer.Instance);
+
+    public HashSet<Creature> PendingBlocks { get; } = new(ReferenceEqualityComparer.Instance);
+
+    public Dictionary<Creature, GiftedBlock> GiftedBlocks { get; } = new(ReferenceEqualityComparer.Instance);
+
+    public TieTurnsByKey<(ulong Giver, string Source)> BlockGiftTies { get; } = new();
+
     public Dictionary<Creature, GiftedHit> GiftedHits { get; } = new(ReferenceEqualityComparer.Instance);
 
     public Dictionary<CardModel, ExtraPlayCredit> ExtraPlays { get; } = new(ReferenceEqualityComparer.Instance);

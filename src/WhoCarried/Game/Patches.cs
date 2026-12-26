@@ -95,6 +95,17 @@ internal static class BeforeBlockGainedPatch
     }
 }
 
+[HarmonyPatch(typeof(Hook), nameof(Hook.ModifyBlock))]
+internal static class ModifyBlockPatch
+{
+    private static void Postfix(Creature target, decimal block, ValueProp props, CardModel? cardSource,
+                                CardPlay? cardPlay, IEnumerable<AbstractModel> modifiers, decimal __result)
+    {
+        try { Tracker.OnBlockModified(target, block, props, cardSource, cardPlay, modifiers, __result); }
+        catch (Exception e) { Tracker.LogError("ModifyBlock", e); }
+    }
+}
+
 [HarmonyPatch(typeof(Hook), nameof(Hook.AfterBlockGained))]
 internal static class AfterBlockGainedPatch
 {

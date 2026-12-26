@@ -558,17 +558,77 @@ internal static class Tracker
         return parts;
     }
 
+    [ThreadStatic]
+    private static bool _probingBlock;
+
     public static void OnBeforeBlock(Creature creature, decimal amount, ValueProp props, CardModel? cardSource)
     {
         if (amount <= 0m || FactsExtractor.PlayerIdOf(creature) is not ulong player) return;
         IReadOnlyList<DebuffBonusTracker.Amplifier> reducers = DebuffBonusTracker.BlockReducers(creature, amount, props, cardSource);
-        if (reducers.Count == 0) return;
-        decimal final;
-        try { final = Hook.ModifyBlock(creature.CombatState!, creature, amount, props, cardSource, null, out _); }
-        catch (Exception) { return; }
-        foreach (DebuffBonusTracker.Amplifier frail in reducers)
-            _stats.RecordDebuffCost(player, DebuffRef(frail.Power), RunStats.CostBlock, (int)(final / frail.Multiplier) - (int)final);
-        Touch();
+        if (reducers.Count > 0)
+        {
+            decimal final;
+            _probingBlock = true;
+            try { final = Hook.ModifyBlock(creature.CombatState!, creature, amount, props, cardSource, null, out _); }
+            catch (Exception) { final = -1m; }
+            finally { _probingBlock = false; }
+            if (final >= 0m)
+            {
+                foreach (DebuffBonusTracker.Amplifier frail in reducers)
+                    _stats.RecordDebuffCost(player, DebuffRef(frail.Power), RunStats.CostBlock, (int)(final / frail.Multiplier) - (int)final);
+                Touch();
+            }
+        }
+        Fight.Now.PendingBlocks.Add(creature);
+    }
+
+    public static void OnBlockModified(Creature target, decimal block, ValueProp props, CardModel? cardSource,
+                                       MegaCrit.Sts2.Core.Entities.Cards.CardPlay? cardPlay,
+                                       IEnumerable<AbstractModel>? modifiers, decimal modifiedAmount)
+    {
+        if (_probingBlock || !Fight.Now.PendingBlocks.Remove(target)) return;
+        Fight.Now.GiftedBlocks.Remove(target);
+        if (modifiedAmount <= 0m || modifiers == null || FactsExtractor.PlayerIdOf(target) is not ulong recipient) return;
+
+        decimal mult = 1m;
+        var gifts = new List<AdditiveGift>();
+        var seen = new HashSet<AbstractModel>(ReferenceEqualityComparer.Instance);
+        foreach (AbstractModel model in modifiers)
+        {
+            if (model == null || !seen.Add(model)) continue;
+            decimal m;
+            try { m = model.ModifyBlockMultiplicative(target, modifiedAmount, props, cardSource, cardPlay); }
+            catch (Exception) { m = 1m; }
+            if (m != 1m) mult *= m;
+
+            if (model is not PowerModel power || power.Type != PowerType.Buff) continue;
+            if (power is DexterityPower)
+            {
+                if (power.Owner == null) continue;
+                SourceRef dexRef = DebuffRef(power);
+                foreach ((ulong giver, decimal dex) in DexterityGifts.At(power.Owner))
+                    if (dex > 0m && giver != recipient)
+                        gifts.Add(new AdditiveGift(giver, dexRef, dex));
+                continue;
+            }
+            decimal added;
+            try { added = power.ModifyBlockAdditive(target, block, props, cardSource, cardPlay); }
+            catch (Exception) { continue; }
+            if (added <= 0m) continue;
+            SourceRef source = DebuffRef(power);
+            if (DebuffBonusTracker.BuffStacksOn(power) is var (players, total) && total > 0)
+            {
+                foreach ((ulong giver, int weight) in players)
+                    if (weight > 0 && giver != recipient)
+                        gifts.Add(new AdditiveGift(giver, source, added * weight / total));
+            }
+            else if (FactsExtractor.PlayerIdOf(power.Applier) is ulong applier && applier != recipient)
+            {
+                gifts.Add(new AdditiveGift(applier, source, added));
+            }
+        }
+        if (gifts.Count > 0)
+            Fight.Now.GiftedBlocks[target] = new GiftedBlock(target, modifiedAmount, mult, gifts);
     }
 
     public static void OnCardCreated(CardModel card, Player? creator)
@@ -642,10 +702,31 @@ internal static class Tracker
 
     public static void OnBlockGained(Creature creature, decimal amount, CardModel? cardSource)
     {
+        GiftedBlock? gifted = Fight.Now.GiftedBlocks.Remove(creature, out GiftedBlock? gb) ? gb : null;
         if (FactsExtractor.PlayerIdOf(creature) is not ulong recipient) return;
+        int actual = (int)amount;
+        int giftClaimed = 0;
+        if (gifted != null && actual > 0)
+        {
+            decimal totalGifted = gifted.Gifts.Sum(g => g.Amount);
+            int extra = BlockGift.Bonus(gifted.ModifiedAmount, totalGifted, gifted.Multiplier, actual);
+            if (extra > 0)
+            {
+                int[] shares = Fight.Now.BlockGiftTies.Split(extra,
+                    gifted.Gifts.Select(g => ((g.Giver, g.Source.Id), g.Amount)).ToList());
+                for (int i = 0; i < gifted.Gifts.Count; i++)
+                {
+                    if (shares[i] <= 0 || gifted.Gifts[i].Giver == recipient) continue;
+                    Support(gifted.Gifts[i].Giver, recipient, SupportKind.Block, shares[i], gifted.Gifts[i].Source.Id);
+                    giftClaimed += shares[i];
+                }
+            }
+        }
         ulong? owner = cardSource == null ? null : GameCompat.CardOwner(cardSource)?.NetId;
-        Support(SupportGiver.Find(_run, owner), recipient, SupportKind.Block, (int)amount,
-            cardSource?.Id.Entry ?? SupportGiver.Running());
+        int direct = Math.Max(0, actual - giftClaimed);
+        if (direct > 0)
+            Support(SupportGiver.Find(_run, owner), recipient, SupportKind.Block, direct,
+                cardSource?.Id.Entry ?? SupportGiver.Running());
     }
 
     public static void OnCardDrawn(PlayerChoiceContext? context, CardModel card, bool fromHandDraw)
@@ -941,6 +1022,7 @@ internal static class Tracker
     {
         TrackStrengthLoss(power, amount, applier);
         StrengthGifts.OnPowerChanged(power, amount, applier);
+        DexterityGifts.OnPowerChanged(power, amount, applier);
         if (amount > 0 && power.Type == PowerType.Buff && power is not ITemporaryPower and not InterceptPower &&
             FactsExtractor.PlayerIdOf(power.Owner) is ulong buffed &&
             FactsExtractor.PlayerIdOf(applier) is ulong buffer)
